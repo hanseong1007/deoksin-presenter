@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#060a12">
+<title>덕신 리모컨</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📱</text></svg>">
+</head>
+<body class="remote">
+<div class="remote-wrap">
+  <div class="rtop">
+    <div class="logo">🎬</div>
+    <div>
+      <div class="rt">덕신 리모컨</div>
+      <div class="rs">예배 송출 제어</div>
+    </div>
+    <div class="rdot" id="connDot"><i></i><span>연결 중</span></div>
+  </div>
+
+  <div class="rnow">
+    <div class="k">지금 송출 중</div>
+    <div class="v" id="nowText">대기화면</div>
+    <div class="s" id="nowSub">-</div>
+  </div>
+
+  <div class="rbig">
+    <button class="rb" id="btnPrev"><span>◀</span>이전</button>
+    <button class="rb gold" id="btnNext"><span>▶</span>다음</button>
+    <button class="rb black wide" id="btnBlack"><span>⬛</span>화면 가리기 (블랙)</button>
+    <button class="rb" id="btnClear"><span>🧹</span>자막 지우기</button>
+    <button class="rb" id="btnStandby"><span>🖥</span>대기화면</button>
+  </div>
+
+  <div class="rsec">
+    <h4>🎧 음악 (배경음악은 화면과 따로 재생됩니다)</h4>
+    <div class="rrow">
+      <button class="pbtn sm" id="aPrev">⏮</button>
+      <button class="pbtn play" id="aToggle" style="flex:1;width:auto;border-radius:14px">▶ 재생</button>
+      <button class="pbtn sm" id="aNext">⏭</button>
+    </div>
+    <div class="rrow" style="margin-top:10px">
+      <span class="small muted">🔊</span>
+      <input type="range" id="aVol" min="0" max="100" value="80" style="flex:1">
+      <span class="small muted" id="aVolV">80</span>
+    </div>
+    <div class="small muted" id="aName" style="margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">재생 중인 음악 없음</div>
+  </div>
+
+  <div class="rsec">
+    <h4>🎞️ 동영상 · ▶️ 유튜브</h4>
+    <div class="rrow">
+      <button class="pbtn" id="vToggle">▶</button>
+      <button class="btn" id="vBack">-10초</button>
+      <button class="btn" id="vFwd">+10초</button>
+      <button class="btn" id="ytToggle">유튜브 ▶/⏸</button>
+    </div>
+    <div class="small muted" id="vName" style="margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">동영상 없음</div>
+  </div>
+
+  <div class="rsec">
+    <h4>📋 빠른 자막 (누르면 바로 송출)</h4>
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn small active" data-list="lyrics">찬양 가사</button>
+      <button class="btn small" data-list="texts">자막</button>
+      <button class="btn small" data-list="order">예배 순서</button>
+    </div>
+    <div class="rlist" id="quickList"></div>
+  </div>
+
+  <div class="rfoot">같은 와이파이에서만 열립니다 · 홈 화면에 추가하면 앱처럼 쓸 수 있습니다</div>
+</div>
+<script src="/static/js/remote.js"></script>
+</body>
+</html>

@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>덕신예배송출기</title>
+<link rel="stylesheet" href="/static/css/app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">🎬</div>
+    <div>
+      <div class="title">덕신예배송출기</div>
+      <div class="ver">v{{ version }} · 예배 자막 · PPT · 영상 송출</div>
+    </div>
+  </div>
+  <div class="chips">
+    <span class="chip" id="chipOut"><i></i>송출창</span>
+    <span class="chip" id="chipRemote"><i></i>리모컨 0</span>
+    <span class="chip now" id="chipNow">대기화면</span>
+  </div>
+  <div class="qrcard" title="휴대폰 카메라로 QR을 찍으면 리모컨이 열립니다">
+    <img id="qrImg" src="/qr.png?size=120" alt="리모컨 QR">
+    <div>
+      <div class="qlabel">📱 핸드폰 리모컨</div>
+      <div class="qurl" id="remoteUrl">-</div>
+      <div class="qcopy">QR을 찍으면 바로 열립니다</div>
+    </div>
+  </div>
+  <div class="topactions">
+    <button class="btn" id="btnStyle">🎨 자막 스타일</button>
+    <button class="btn primary" id="btnOpenOutput">📺 송출창 열기</button>
+    <button class="btn icon" id="btnOpenRemote" title="리모컨 화면 새 창으로 열기">🔗</button>
+  </div>
+</header>
+
+<main>
+  <nav class="tabs">
+    <button class="tab active" data-tab="text"><span class="ti">📝</span>자막</button>
+    <button class="tab" data-tab="lyrics"><span class="ti">🎵</span>찬양 가사</button>
+    <button class="tab" data-tab="order"><span class="ti">📋</span>예배 순서</button>
+    <button class="tab" data-tab="ppt"><span class="ti">📊</span>PPT</button>
+    <button class="tab" data-tab="image"><span class="ti">🖼️</span>사진</button>
+    <button class="tab" data-tab="audio"><span class="ti">🎧</span>음악</button>
+    <button class="tab" data-tab="video"><span class="ti">🎞️</span>동영상</button>
+    <button class="tab" data-tab="youtube"><span class="ti">▶️</span>유튜브</button>
+    <button class="tab" data-tab="settings"><span class="ti">⚙️</span>설정</button>
+  </nav>
+
+  <section class="work">
+    <!-- ------------------------------------------------------------ 자막 -->
+    <div class="panel active" data-panel="text">
+      <div class="panelhead">
+        <h2>자막</h2>
+        <div class="hint">찬양 가사·성경 구절·광고를 저장해 두고 [송출]하세요. 한 줄에 한 줄씩 입력합니다.</div>
+        <div class="grow"></div>
+        <button class="btn small" id="btnTextNew">＋ 새 자막</button>
+      </div>
+      <div class="panelbody">
+        <div class="card listpanel">
+          <div class="listhead">
+            <input id="textSearch" placeholder="자막 검색">
+            <span class="small muted" id="textCount">0</span>
+          </div>
+          <div class="list" id="textList"></div>
+        </div>
+        <div class="card editorpanel">
+          <label for="textTitle">제목 (선택)</label>
+          <input type="text" id="textTitle" placeholder="예) 요한복음 3:16">
+          <label for="textBody">내용 — 줄바꿈이 자막 줄, 빈 줄은 절 구분</label>
+          <textarea id="textBody" placeholder="주일예배에 오신 여러분을&#10;환영합니다"></textarea>
+          <div class="row">
+            <button class="btn" id="btnTextSave">💾 저장</button>
+            <button class="btn danger ghost" id="btnTextDelete">삭제</button>
+            <div class="spacer"></div>
+            <span class="small muted" id="textChunkInfo"></span>
+            <button class="btn" id="btnTextPrev">◀ 이전</button>
+            <button class="btn primary big" id="btnTextShow">▶ 송출</button>
+          </div>
+          <div class="row">
+            <span class="small muted">송출 중에는 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 으로 넘길 수 있습니다.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 가사 -->
+    <div class="panel" data-panel="lyrics">
+      <div class="panelhead">
+        <h2>찬양 가사</h2>
+        <div class="hint">찬양 한 곡을 한 항목으로 저장합니다. 빈 줄로 절을 나누고, [송출] 후 다음으로 넘기면 절 순서대로 나갑니다.</div>
+        <div class="grow"></div>
+        <button class="btn small" id="btnLyricNew">＋ 새 찬양</button>
+      </div>
+      <div class="panelbody">
+        <div class="card listpanel">
+          <div class="listhead">
+            <input id="lyricSearch" placeholder="찬양 검색">
+            <span class="small muted" id="lyricCount">0</span>
+          </div>
+          <div class="list" id="lyricList"></div>
+        </div>
+        <div class="card editorpanel">
+          <label for="lyricTitle">곡 제목</label>
+          <input type="text" id="lyricTitle" placeholder="예) 나 같은 죄인 살리신">
+          <label for="lyricBody">가사 — 빈 줄로 절을 구분합니다</label>
+          <textarea id="lyricBody" placeholder="나 같은 죄인 살리신&#10;주 은혜 놀라와&#10;&#10;잃었던 생명 찾았고&#10;광명을 얻었네"></textarea>
+          <div class="row">
+            <button class="btn" id="btnLyricSave">💾 저장</button>
+            <button class="btn danger ghost" id="btnLyricDelete">삭제</button>
+            <div class="spacer"></div>
+            <span class="small muted" id="lyricChunkInfo"></span>
+            <button class="btn" id="btnLyricPrev">◀ 이전</button>
+            <button class="btn primary big" id="btnLyricShow">▶ 송출</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 순서 -->
+    <div class="panel" data-panel="order">
+      <div class="panelhead">
+        <h2>예배 순서</h2>
+        <div class="hint">순서를 적어 두고 [▶]를 누르면 그 순서가 화면에 나갑니다. [다음]으로 순서대로 진행하세요.</div>
+        <div class="grow"></div>
+        <button class="btn small" id="btnOrderAdd">＋ 순서 추가</button>
+      </div>
+      <div class="panelbody">
+        <div class="card editorpanel" style="overflow:auto">
+          <table class="tbl">
+            <thead><tr><th style="width:30px"></th><th style="width:80px">시간</th><th>순서</th><th style="width:120px">담당</th><th style="width:170px">메모</th><th style="width:96px"></th></tr></thead>
+            <tbody id="orderBody"></tbody>
+          </table>
+          <div class="row" style="margin-top:10px">
+            <button class="btn" id="btnOrderSave">💾 순서 저장</button>
+            <div class="spacer"></div>
+            <button class="btn primary" id="btnOrderStart">▶ 첫 순서부터 송출</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ PPT -->
+    <div class="panel" data-panel="ppt">
+      <div class="panelhead">
+        <h2>파워포인트</h2>
+        <div class="hint">.pptx를 등록하면 슬라이드를 불러옵니다. 글자·배경을 고치고 [저장]하면 다음에도 그대로 열립니다.</div>
+      </div>
+      <div class="pptbar">
+        <label class="btn primary file">📂 PPTX 등록<input type="file" id="deckFile" accept=".pptx,.pptm" hidden></label>
+        <button class="btn" id="btnDeckNew">＋ 새 발표</button>
+        <select id="deckSelect"></select>
+        <span class="small muted" id="deckInfo"></span>
+        <div class="spacer"></div>
+        <button class="btn" id="btnDeckSave">💾 저장</button>
+        <button class="btn" id="btnDeckExport">⬇ .pptx 내보내기</button>
+        <button class="btn primary" id="btnDeckShow">▶ 송출</button>
+      </div>
+      <div class="pptgrid">
+        <div class="sliderail" id="slideRail"></div>
+        <div class="canvaswrap">
+          <div class="canvasbox" id="canvasBox"><div id="pptCanvas" style="width:100%;height:100%"></div></div>
+          <div class="canvasbar">
+            <button class="btn" id="btnSlidePrev">◀</button>
+            <span class="small muted" id="slidePos">- / -</span>
+            <button class="btn" id="btnSlideNext">▶</button>
+            <span class="spacer"></span>
+            <button class="btn" id="btnSlideAdd">＋ 슬라이드</button>
+            <button class="btn" id="btnSlideDup">복제</button>
+            <button class="btn" id="btnSlideDel">삭제</button>
+            <button class="btn" id="btnSlideUp">▲ 순서</button>
+            <button class="btn" id="btnSlideDown">▼ 순서</button>
+          </div>
+        </div>
+        <div class="card inspector">
+          <h3>슬라이드 배경</h3>
+          <label>색 <input type="color" id="slideBg" value="#000000"></label>
+          <button class="btn small" id="btnSlideBgNone">배경색 없애기(검정)</button>
+          <label class="btn small file">🖼 배경 사진 넣기<input type="file" id="slideBgFile" accept="image/*" hidden></label>
+          <button class="btn small" id="btnSlideBgClear">배경 사진 빼기</button>
+          <h3>글자 상자</h3>
+          <div id="shapeEmpty" class="small muted">슬라이드의 글자를 눌러 선택하세요.</div>
+          <div id="shapeTools" style="display:none">
+            <label>내용</label>
+            <textarea id="shapeText"></textarea>
+            <label>크기(pt) <input type="number" id="shapeSize" min="6" max="200" step="1"></label>
+            <label>색 <input type="color" id="shapeColor"></label>
+            <label>굵게 <input type="checkbox" id="shapeBold"></label>
+            <label>정렬
+              <select id="shapeAlign">
+                <option value="left">왼쪽</option><option value="center">가운데</option><option value="right">오른쪽</option>
+              </select>
+            </label>
+            <label>세로 <select id="shapeValign"><option value="top">위</option><option value="middle">가운데</option><option value="bottom">아래</option></select></label>
+            <h3>위치·크기 (%)</h3>
+            <div class="grid2">
+              <label>X <input type="number" id="shapeX" step="1" min="0" max="100"></label>
+              <label>Y <input type="number" id="shapeY" step="1" min="0" max="100"></label>
+              <label>W <input type="number" id="shapeW" step="1" min="1" max="100"></label>
+              <label>H <input type="number" id="shapeH" step="1" min="1" max="100"></label>
+            </div>
+            <h3></h3>
+            <button class="btn small danger" id="btnShapeDel">이 글자 상자 삭제</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 사진 -->
+    <div class="panel" data-panel="image">
+      <div class="panelhead">
+        <h2>사진</h2>
+        <div class="hint">예배 안내·광고 사진을 올리고 누르면 바로 송출됩니다.</div>
+        <div class="grow"></div>
+        <label class="btn primary file">🖼 사진 올리기<input type="file" id="imageFile" accept="image/*" multiple hidden></label>
+      </div>
+      <div class="panelbody" style="flex-direction:column">
+        <div class="grid" id="imageGrid"></div>
+        <div class="drop" id="imageDrop">여기로 사진을 끌어다 놓아도 됩니다.</div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 음악 -->
+    <div class="panel" data-panel="audio">
+      <div class="panelhead">
+        <h2>음악 (배경음악·찬양)</h2>
+        <div class="hint">음악이 재생되는 동안에도 자막·PPT·사진 화면을 자유롭게 바꿔 내보낼 수 있습니다.</div>
+        <div class="grow"></div>
+        <label class="btn primary file">🎧 음악 올리기<input type="file" id="audioFile" accept="audio/*" multiple hidden></label>
+      </div>
+      <div class="panelbody" style="flex-direction:column">
+        <div class="playerbar">
+          <button class="pbtn" id="audioPrev" title="이전">⏮</button>
+          <button class="pbtn play" id="audioToggle" title="재생/일시정지">▶</button>
+          <button class="pbtn" id="audioNext" title="다음">⏭</button>
+          <div style="min-width:0;flex:1">
+            <div class="ptitle" id="audioNow">재생 중인 음악 없음</div>
+            <div class="seek"><span class="time" id="audioCur">0:00</span><input type="range" id="audioSeek" min="0" max="1000" value="0"><span class="time" id="audioDur">0:00</span></div>
+          </div>
+          <div class="row" style="gap:8px">
+            <span class="small muted">🔊</span><input type="range" id="audioVol" min="0" max="100" value="80" style="width:90px">
+            <select id="audioRepeat" class="btn small" style="padding:8px">
+              <option value="all">전체 반복</option><option value="one">한 곡 반복</option><option value="off">반복 없음</option>
+            </select>
+            <label class="small muted" style="display:flex;align-items:center;gap:6px">페이드
+              <select id="audioFade" class="btn small" style="padding:6px">
+                <option value="0">없음</option><option value="600" selected>0.6초</option><option value="1500">1.5초</option><option value="3000">3초</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="grid" id="audioGrid"></div>
+        <div class="drop" id="audioDrop">MP3·WAV·M4A 파일을 끌어다 놓아도 됩니다.</div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 동영상 -->
+    <div class="panel" data-panel="video">
+      <div class="panelhead">
+        <h2>동영상</h2>
+        <div class="hint">MP4·WebM·MOV 파일을 등록해 재생합니다.</div>
+        <div class="grow"></div>
+        <label class="btn primary file">🎞️ 동영상 올리기<input type="file" id="videoFile" accept="video/*" multiple hidden></label>
+      </div>
+      <div class="panelbody" style="flex-direction:column">
+        <div class="playerbar">
+          <button class="pbtn play" id="videoToggle">▶</button>
+          <div style="min-width:0;flex:1">
+            <div class="ptitle" id="videoNow">선택한 동영상 없음</div>
+            <div class="seek"><span class="time" id="videoCur">0:00</span><input type="range" id="videoSeek" min="0" max="1000" value="0"><span class="time" id="videoDur">0:00</span></div>
+          </div>
+          <div class="row" style="gap:8px">
+            <button class="btn small" id="videoBack10">-10초</button>
+            <button class="btn small" id="videoFwd10">+10초</button>
+            <span class="small muted">🔊</span><input type="range" id="videoVol" min="0" max="100" value="90" style="width:80px">
+            <label class="small muted"><input type="checkbox" id="videoRepeat"> 반복</label>
+          </div>
+        </div>
+        <div class="grid" id="videoGrid"></div>
+        <div class="drop" id="videoDrop">동영상 파일을 끌어다 놓아도 됩니다.</div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 유튜브 -->
+    <div class="panel" data-panel="youtube">
+      <div class="panelhead">
+        <h2>유튜브 (광고 없이)</h2>
+        <div class="hint">유튜브 주소를 넣으면 광고 없이 송출창에서 바로 재생합니다. 일반 영상과 실시간 방송 모두 됩니다.</div>
+      </div>
+      <div class="panelbody" style="flex-direction:column">
+        <div class="card editorpanel" style="flex:none">
+          <div class="row" style="gap:10px">
+            <input type="text" id="ytUrl" placeholder="https://www.youtube.com/watch?v=..." style="flex:1;font-size:15px">
+            <button class="btn primary big" id="btnYtPlay">▶ 광고 없이 재생</button>
+          </div>
+          <div class="row">
+            <span class="small muted" id="ytStatus">주소를 붙여넣고 재생을 누르세요. (10~20초 걸릴 수 있습니다)</span>
+          </div>
+          <div class="row">
+            <button class="btn small" id="ytToggle">▶/⏸ 재생·정지</button>
+            <button class="btn small" id="ytStop">■ 그만</button>
+            <span class="small muted">🔊</span><input type="range" id="ytVol" min="0" max="100" value="90" style="width:110px">
+          </div>
+        </div>
+        <div class="panelhead" style="margin-top:6px"><h2 style="font-size:14px">최근 재생</h2></div>
+        <div class="list" id="ytRecent" style="flex:1"></div>
+        <div class="drop">팁: 실시간 예배 방송은 1~2분 늦게 나올 수 있습니다. 광고가 나오면 다시 [재생]을 눌러 주세요.</div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 설정 -->
+    <div class="panel" data-panel="settings">
+      <div class="panelhead">
+        <h2>설정</h2>
+        <div class="hint">대기화면 문구와 프로그램 정보입니다.</div>
+      </div>
+      <div class="panelbody" style="flex-direction:column">
+        <div class="card editorpanel" style="max-width:640px">
+          <h3 style="margin:0;font-size:13px;color:var(--muted)">대기화면</h3>
+          <label>교회 이름</label><input type="text" id="sbTitle">
+          <label>환영 문구</label><input type="text" id="sbSub">
+          <label>안내 문구</label><input type="text" id="sbNote">
+          <label>대기화면 배경색</label><input type="color" id="sbBg" style="width:120px;height:34px;border-radius:8px">
+          <label>로고 이미지</label>
+          <div class="row">
+            <label class="btn small file">🖼 로고 넣기<input type="file" id="sbLogoFile" accept="image/*" hidden></label>
+            <button class="btn small" id="btnSbLogoClear">로고 빼기</button>
+            <span class="small muted" id="sbLogoName"></span>
+          </div>
+          <div class="row"><button class="btn primary" id="btnSbSave">💾 저장</button><button class="btn" id="btnSbShow">대기화면 보기</button></div>
+        </div>
+        <div class="row" style="gap:18px;align-items:flex-start;flex-wrap:wrap">
+          <div class="card editorpanel" style="max-width:420px;flex:none">
+            <h3 style="margin:0;font-size:13px;color:var(--muted)">연결 정보</h3>
+            <div class="small">PC 주소 <b id="infoLan">-</b></div>
+            <div class="small">리모컨 <a id="infoRemote" href="#" target="_blank">-</a></div>
+            <div class="small">데이터 폴더 <span id="infoData" class="muted">-</span></div>
+            <div class="small muted" style="margin-top:8px">
+              휴대폰이 안 열리면 Windows 방화벽에서 이 프로그램의 ‘개인 네트워크’ 접속을 허용해 주세요.
+            </div>
+          </div>
+          <div class="card editorpanel" style="max-width:460px;flex:none">
+            <h3 style="margin:0;font-size:13px;color:var(--muted)">단축키 (컨트롤러에서)</h3>
+            <div class="small"><kbd>PageDown</kbd> 다음 · <kbd>PageUp</kbd> 이전</div>
+            <div class="small"><kbd>B</kbd> 블랙 · <kbd>C</kbd> 자막 지우기 · <kbd>S</kbd> 대기화면</div>
+            <div class="small"><kbd>Enter</kbd> 현재 자막 송출</div>
+            <div class="small muted" style="margin-top:8px">송출창에서 <kbd>F</kbd> = 전체화면, <kbd>Esc</kbd> = 창 모드</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="preview">
+      <div class="previewhead"><span>송출 미리보기</span><span class="on" id="screenLabel">대기화면</span></div>
+      <div class="frame"><iframe id="previewFrame" src="/output?preview=1" title="송출 미리보기"></iframe></div>
+    </div>
+    <div class="master">
+      <button class="mbtn show" id="mShow"><span>▶</span>송출</button>
+      <button class="mbtn" id="mClear"><span>🧹</span>자막 지우기</button>
+      <button class="mbtn black" id="mBlack"><span>⬛</span>블랙</button>
+      <button class="mbtn" id="mStandby"><span>🖥</span>대기화면</button>
+    </div>
+    <div class="navrow">
+      <button class="btn" id="mPrev">◀ 이전</button>
+      <button class="btn" id="mNext">다음 ▶</button>
+    </div>
+    <div class="nowcard">
+      <div class="k">지금 송출 중</div>
+      <div id="nowText">대기화면</div>
+      <div class="sub" id="nowSub">주일예배 준비 중</div>
+    </div>
+    <div class="quick">
+      <button class="btn small" id="qLyrics">🎵 찬양</button>
+      <button class="btn small" id="qPpt">📊 PPT</button>
+      <button class="btn small" id="qAudio">🎧 음악</button>
+      <button class="btn small" id="qOrder">📋 순서</button>
+    </div>
+  </aside>
+</main>
+
+<!-- 자막 스타일 -->
+<div class="modal" id="styleModal">
+  <div class="backdrop" data-close></div>
+  <div class="sheet">
+    <button class="close" data-close>×</button>
+    <h3>🎨 자막 스타일</h3>
+    <div class="small muted">바꾸면 송출 중인 자막에도 바로 적용됩니다.</div>
+    <div class="grid2">
+      <div class="field"><label>글꼴</label>
+        <input type="text" id="stFont" list="fontList" placeholder="Malgun Gothic">
+        <datalist id="fontList">
+          <option value="Malgun Gothic"><option value="맑은 고딕"><option value="바탕"><option value="굴림">
+          <option value="돋움"><option value="함초롬바탕"><option value="HY헤드라인M"><option value="Noto Sans KR">
+          <option value="NanumGothic"><option value="Arial"><option value="Georgia">
+        </datalist>
+      </div>
+      <div class="field"><label>글자 크기 (pt)</label>
+        <div class="row"><input type="range" id="stSizeRange" min="20" max="160" step="2" style="flex:1">
+          <input type="number" id="stSize" min="10" max="240" style="width:80px"></div>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>글자 색</label><input type="color" id="stColor"></div>
+      <div class="field"><label>정렬</label>
+        <select id="stAlign"><option value="left">왼쪽</option><option value="center">가운데</option><option value="right">오른쪽</option></select>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>세로 위치</label>
+        <select id="stValign"><option value="top">위</option><option value="middle">가운데</option><option value="bottom">아래</option></select>
+      </div>
+      <div class="field"><label>한 화면 최대 줄 수</label>
+        <select id="stMaxLines"><option value="1">1줄</option><option value="2">2줄</option><option value="3">3줄</option><option value="4">4줄</option></select>
+      </div>
+    </div>
+    <div class="field"><label class="switch"><input type="checkbox" id="stBold"> 굵게</label>
+      <label class="switch"><input type="checkbox" id="stOutline"> 글자 테두리</label>
+      <label class="switch"><input type="checkbox" id="stShadow"> 그림자</label>
+      <label class="switch"><input type="checkbox" id="stTitleShow"> 제목 표시</label>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>테두리 색</label><input type="color" id="stOutlineColor"></div>
+      <div class="field"><label>테두리 두께</label>
+        <div class="row"><input type="range" id="stOutlineWidth" min="0" max="8" step="0.5" style="flex:1"><span class="small muted" id="stOutlineWidthV">3</span></div>
+      </div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>줄 간격</label><input type="range" id="stLineHeight" min="1" max="2" step="0.05"></div>
+      <div class="field"><label>자간</label><input type="range" id="stLetterSpacing" min="-2" max="10" step="0.5"></div>
+      <div class="field"><label>제목 색</label><input type="color" id="stTitleColor"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>배경 색</label><input type="color" id="stBg"></div>
+      <div class="field"><label>배경 어둡게 (사진 위)</label><input type="range" id="stBgDim" min="0" max="0.9" step="0.05"></div>
+    </div>
+    <div class="field"><label>하단 문구 (예배 안내)</label><input type="text" id="stFooter" placeholder="예) 오늘 오후 2시 구역장 모임"></div>
+    <div class="field">
+      <label>배경 사진</label>
+      <div class="row">
+        <label class="btn small file">🖼 사진 넣기<input type="file" id="stBgFile" accept="image/*" hidden></label>
+        <button class="btn small" id="btnStBgClear">배경 사진 빼기</button>
+        <span class="small muted" id="stBgName"></span>
+      </div>
+    </div>
+    <div class="row" style="margin-top:18px"><div class="spacer"></div><button class="btn primary" data-close>닫기</button></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="/static/js/sliderender.js"></script>
+<script src="/static/js/controller.js"></script>
+</body>
+</html>

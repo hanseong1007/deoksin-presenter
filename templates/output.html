@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>송출 화면 — 덕신예배송출기</title>
+<link rel="stylesheet" href="/static/css/output.css">
+</head>
+<body>
+<div id="stage">
+
+  <!-- 대기화면 -->
+  <div class="layer" id="standbyLayer">
+    <div class="inner">
+      <img id="standbyLogo" alt="로고">
+      <div class="sbname" id="sbName">덕신교회</div>
+      <div class="sbline"></div>
+      <div class="sbsub" id="sbSub">주일예배에 오신 것을 환영합니다</div>
+      <div class="sbnote" id="sbNote">잠시 후 예배가 시작됩니다</div>
+      <div class="sbclock" id="sbClock"></div>
+    </div>
+  </div>
+
+  <!-- 자막 -->
+  <div class="layer" id="textLayer">
+    <div id="textBgWrap"><img id="textBgImg" alt=""></div>
+    <div id="textBgDim"></div>
+    <div id="textBox">
+      <div class="ttl" id="textTitle"></div>
+      <div class="lines" id="textLines"></div>
+      <div class="ftr" id="textFooter"></div>
+    </div>
+  </div>
+
+  <!-- PPT -->
+  <div class="layer" id="slideLayer"><div id="slideBox"></div></div>
+
+  <!-- 사진 -->
+  <div class="layer" id="imageLayer"><img id="imageEl" alt=""></div>
+
+  <!-- 동영상 -->
+  <div class="layer" id="videoLayer">
+    <video id="videoEl" playsinline preload="auto"></video>
+  </div>
+
+  <!-- 유튜브 -->
+  <div class="layer" id="ytLayer">
+    <video id="ytEl" playsinline preload="auto"></video>
+    <iframe id="ytEmbed" allow="autoplay; fullscreen; encrypted-media"
+            allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    <div id="ytPoster"><img id="ytThumb" alt=""><div class="ytmeta">
+      <div class="yticon">▶️</div>
+      <div id="ytPosterTitle">유튜브 재생 준비 중</div>
+      <div style="font-size:.7em;color:#6f83a6">잠시만 기다려 주세요</div>
+    </div></div>
+  </div>
+
+  <!-- 블랙 -->
+  <div class="layer" id="blackLayer"></div>
+
+  <div id="tapHint"><div class="tapbox"><div class="tapicon">🔊</div><div>화면을 한 번 누르면 소리가 켜집니다</div></div></div>
+  <div id="connBadge">송출 서버 연결 끊김 — 잠시만 기다려 주세요</div>
+  <div id="hintBadge">F 전체화면 · Esc 창모드</div>
+
+  <audio id="audioEl" preload="auto"></audio>
+</div>
+
+<script src="/static/vendor/hls.min.js"></script>
+<script src="/static/js/sliderender.js"></script>
+<script src="/static/js/output.js"></script>
+</body>
+</html>

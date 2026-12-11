@@ -1,0 +1,941 @@
+"""덕신예배송출기 — 예배 자막·PPT·영상 송출 프로그램 (로컬 서버).
+
+실행하면 PC에서 컨트롤러 창이 열리고, 같은 와이파이의 휴대폰에서
+QR코드로 접속해 리모컨처럼 조작할 수 있다.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from pathlib import Path
+from urllib.parse import quote, unquote, urljoin, urlparse
+
+import qrcode
+import requests
+from flask import (Flask, Response, abort, jsonify, render_template, request,
+                   send_file, stream_with_context)
+
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
+
+from presenter import pptx_model, store, youtube  # noqa: E402
+
+APP = Flask(__name__, static_folder=str(BASE_DIR / "static"),
+            template_folder=str(BASE_DIR / "templates"))
+APP.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024 * 1024  # 4GB
+APP.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+
+
+# --------------------------------------------------------------- 상태 허브
+
+def _text_state():
+    return {"kind": "", "item_id": "", "chunk": 0, "chunk_count": 0,
+            "title": "", "lines": [], "footer": "", "index": 0, "total": 0}
+
+
+def _video_state():
+    return {"url": "", "name": "", "playing": False, "volume": 0.9, "muted": False,
+            "repeat": False, "seek": 0.0, "seek_id": 0, "duration": 0, "time": 0.0}
+
+
+def _audio_state():
+    return {"index": -1, "url": "", "name": "", "playing": False, "volume": 0.8,
+            "muted": False, "repeat": "all", "seek": 0.0, "seek_id": 0,
+            "duration": 0, "fade_ms": 600, "time": 0.0}
+
+
+def _yt_state():
+    return {"url": "", "title": "", "kind": "", "play_url": "", "direct": "",
+            "playing": False, "volume": 0.9, "seek": 0.0, "seek_id": 0,
+            "is_live": False, "duration": 0, "thumb": "", "error": ""}
+
+
+def initial_state(port: int) -> dict:
+    lib = store.load_library()
+    return {
+        "rev": 0,
+        "screen": "standby",          # standby | text | slide | image | video | youtube | blank
+        "black": False,
+        "style": dict(lib["style"]),
+        "text": _text_state(),
+        "slide": {"deck_id": "", "name": "", "index": 0, "total": 0, "slide": {}},
+        "image": {"url": "", "name": ""},
+        "video": _video_state(),
+        "audio": _audio_state(),
+        "yt": _yt_state(),
+        "standby": dict(lib["standby"]),
+        "clients": {},
+        "server": {"port": port, "version": store.VERSION},
+        "message": "",
+    }
+
+
+class Hub:
+    def __init__(self, state: dict):
+        self.lock = threading.Condition()
+        self.state = state
+        self.clients = {"controller": 0, "output": 0, "remote": 0, "preview": 0}
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            data = json.loads(json.dumps(self.state))
+            data["clients"] = dict(self.clients)
+            return data
+
+    def bump(self, role: str, delta: int):
+        with self.lock:
+            self.clients[role] = max(0, self.clients.get(role, 0) + delta)
+            self.state["rev"] += 1
+            self.state["clients"] = dict(self.clients)
+            self.lock.notify_all()
+
+    def mutate(self, fn):
+        with self.lock:
+            result = fn(self.state)
+            self.state["rev"] += 1
+            self.state["clients"] = dict(self.clients)
+            self.lock.notify_all()
+            return result
+
+
+PORT = 8765
+STREAM_TOKENS: dict[str, dict] = {}
+TOKENS_LOCK = threading.Lock()
+HUB = Hub(initial_state(PORT))
+
+
+# --------------------------------------------------------------- 도우미
+
+def _chunks(body: str, max_lines: int) -> list[list[str]]:
+    lines = (body or "").replace("\r", "").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return [[""]]
+    max_lines = max(1, int(max_lines or 2))
+    chunks, cur = [], []
+    for ln in lines:
+        if not ln.strip():
+            if cur:
+                chunks.append(cur)
+                cur = []
+            continue
+        cur.append(ln)
+        if len(cur) >= max_lines:
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    return chunks or [[""]]
+
+
+def _item_list(kind: str):
+    lib = store.load_library()
+    if kind == "lyrics":
+        return lib.get("lyrics", [])
+    if kind == "order":
+        return lib.get("order", [])
+    return lib.get("texts", [])
+
+
+def _text_payload(kind: str, item: dict, chunk: int) -> dict:
+    lib = store.load_library()
+    st = lib["style"]
+    items = _item_list(kind)
+    index = next((i for i, x in enumerate(items) if x.get("id") == item.get("id")), 0)
+    if kind == "order":
+        lines = [item.get("title", "")]
+        if item.get("who"):
+            lines.append(item["who"])
+        return {
+            "kind": kind, "item_id": item.get("id", ""), "chunk": 0, "chunk_count": 1,
+            "title": item.get("time", ""), "lines": lines,
+            "footer": item.get("note", ""), "index": index, "total": len(items),
+        }
+    chunks = _chunks(item.get("body", ""), st.get("max_lines", 2))
+    chunk = max(0, min(int(chunk or 0), len(chunks) - 1))
+    return {
+        "kind": kind, "item_id": item.get("id", ""), "chunk": chunk,
+        "chunk_count": len(chunks), "title": item.get("title", ""),
+        "lines": chunks[chunk], "footer": st.get("footer", ""),
+        "index": index, "total": len(items),
+    }
+
+
+def _lan_ip() -> str:
+    ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.4)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        ip = ""
+    if not ip or ip.startswith("127."):
+        try:
+            host = socket.gethostname()
+            for info in socket.getaddrinfo(host, None, socket.AF_INET):
+                cand = info[4][0]
+                if not cand.startswith("127."):
+                    ip = cand
+                    break
+        except Exception:
+            pass
+    if not ip:
+        ip = "127.0.0.1"
+    return ip
+
+
+def _remote_url() -> str:
+    return f"http://{_lan_ip()}:{PORT}/remote"
+
+
+def _b64(url: str) -> str:
+    return base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii")
+
+
+def _unb64(s: str) -> str:
+    pad = "=" * (-len(s) % 4)
+    return base64.urlsafe_b64decode(s + pad).decode("utf-8")
+
+
+def _yt_video_id(url: str) -> str:
+    m = re.search(r"(?:v=|youtu\.be/|/live/|/embed/|/shorts/)([A-Za-z0-9_-]{11})", url or "")
+    return m.group(1) if m else ""
+
+
+def _register_stream(url: str) -> str:
+    tok = uuid.uuid4().hex[:16]
+    with TOKENS_LOCK:
+        STREAM_TOKENS[tok] = {"url": url, "created": time.time()}
+        # 오래된 토큰 정리
+        now = time.time()
+        for k in [k for k, v in STREAM_TOKENS.items() if now - v["created"] > 6 * 3600]:
+            STREAM_TOKENS.pop(k, None)
+    return tok
+
+
+def _proxy_headers(extra: dict | None = None) -> dict:
+    h = {"User-Agent": UA, "Accept": "*/*"}
+    if extra:
+        h.update({k: v for k, v in extra.items() if v})
+    return h
+
+
+# --------------------------------------------------------------- 액션
+
+def apply_action(action: str, d: dict) -> dict:
+    """상태를 바꾼다. 반환값은 컨트롤러에 돌려줄 부가 정보."""
+    lib = store.load_library()
+    extra: dict = {}
+
+    def set_screen(s):
+        HUB.state["screen"] = s
+
+    if action == "text.show":
+        kind = d.get("kind") or "text"
+        items = _item_list(kind)
+        item = next((x for x in items if x.get("id") == d.get("item_id")), None)
+        if not item and items:
+            item = items[0]
+        if item:
+            payload = _text_payload(kind, item, int(d.get("chunk") or 0))
+            HUB.state["text"] = payload
+            set_screen("text")
+            HUB.state["black"] = False
+
+    elif action in ("text.next", "text.prev"):
+        st = HUB.state["text"]
+        kind = st.get("kind") or "text"
+        items = _item_list(kind)
+        if not items:
+            return extra
+        idx = next((i for i, x in enumerate(items) if x.get("id") == st.get("item_id")), 0)
+        chunk = int(st.get("chunk") or 0)
+        if action == "text.next":
+            if chunk + 1 < int(st.get("chunk_count") or 1):
+                new_item, new_chunk = items[idx], chunk + 1
+            else:
+                new_item = items[(idx + 1) % len(items)]
+                new_chunk = 0
+        else:
+            if chunk > 0:
+                new_item, new_chunk = items[idx], chunk - 1
+            else:
+                new_item = items[(idx - 1) % len(items)]
+                new_chunk = 10 ** 6
+        payload = _text_payload(kind, new_item, new_chunk)
+        HUB.state["text"] = payload
+        set_screen("text")
+
+    elif action == "text.clear":
+        if HUB.state["screen"] in ("text",):
+            set_screen("blank")
+        else:
+            set_screen("blank")
+
+    elif action == "black.set":
+        HUB.state["black"] = bool(d.get("value"))
+    elif action == "black.toggle":
+        HUB.state["black"] = not HUB.state["black"]
+    elif action == "standby.show":
+        HUB.state["black"] = False
+        set_screen("standby")
+    elif action == "blank.show":
+        HUB.state["black"] = False
+        set_screen("blank")
+
+    elif action == "slide.show":
+        deck = store.load_deck(d.get("deck_id") or "")
+        if deck and deck.get("slides"):
+            idx = max(0, min(int(d.get("index") or 0), len(deck["slides"]) - 1))
+            HUB.state["slide"] = {
+                "deck_id": deck["id"], "name": deck.get("name", ""), "index": idx,
+                "total": len(deck["slides"]), "slide": deck["slides"][idx],
+                "w": deck.get("width", 12192000), "h": deck.get("height", 6858000),
+            }
+            set_screen("slide")
+            HUB.state["black"] = False
+    elif action in ("slide.next", "slide.prev"):
+        st = HUB.state["slide"]
+        deck = store.load_deck(st.get("deck_id") or "")
+        if deck and deck.get("slides"):
+            delta = 1 if action == "slide.next" else -1
+            idx = max(0, min(int(st.get("index") or 0) + delta, len(deck["slides"]) - 1))
+            HUB.state["slide"] = {
+                "deck_id": deck["id"], "name": deck.get("name", ""), "index": idx,
+                "total": len(deck["slides"]), "slide": deck["slides"][idx],
+                "w": deck.get("width", 12192000), "h": deck.get("height", 6858000),
+            }
+            set_screen("slide")
+
+    elif action == "image.show":
+        HUB.state["image"] = {"url": d.get("url", ""), "name": d.get("name", "")}
+        set_screen("image")
+        HUB.state["black"] = False
+
+    elif action == "video.load":
+        v = HUB.state["video"]
+        v.update({"url": d.get("url", ""), "name": d.get("name", ""),
+                  "playing": bool(d.get("autoplay", True)), "seek": 0.0,
+                  "seek_id": v["seek_id"] + 1})
+        set_screen("video")
+        HUB.state["black"] = False
+    elif action == "video.toggle":
+        HUB.state["video"]["playing"] = not HUB.state["video"]["playing"]
+        set_screen("video")
+    elif action == "video.play":
+        HUB.state["video"]["playing"] = True
+        set_screen("video")
+    elif action == "video.pause":
+        HUB.state["video"]["playing"] = False
+    elif action == "video.seek":
+        v = HUB.state["video"]
+        v["seek"] = float(d.get("time") or 0)
+        v["seek_id"] += 1
+    elif action == "video.volume":
+        HUB.state["video"]["volume"] = max(0.0, min(1.0, float(d.get("volume") or 0)))
+    elif action == "video.repeat":
+        HUB.state["video"]["repeat"] = bool(d.get("repeat"))
+    elif action == "video.duration":
+        HUB.state["video"]["duration"] = float(d.get("duration") or 0)
+
+    elif action == "audio.load":
+        playlist = lib.get("audio", [])
+        idx = int(d.get("index", -1))
+        if playlist and 0 <= idx < len(playlist):
+            item = playlist[idx]
+            a = HUB.state["audio"]
+            a.update({"index": idx, "url": store.media_url("audio", item["file"]),
+                      "name": item.get("name", ""), "seek": 0.0,
+                      "seek_id": a["seek_id"] + 1,
+                      "playing": bool(d.get("autoplay", True)),
+                      "duration": 0})
+        elif not playlist:
+            extra["message"] = "등록된 음악이 없습니다."
+    elif action in ("audio.toggle", "audio.play", "audio.pause"):
+        a = HUB.state["audio"]
+        if action == "audio.toggle":
+            a["playing"] = not a["playing"]
+        else:
+            a["playing"] = action == "audio.play"
+    elif action in ("audio.next", "audio.prev"):
+        playlist = lib.get("audio", [])
+        if playlist:
+            a = HUB.state["audio"]
+            step = 1 if action == "audio.next" else -1
+            idx = (int(a.get("index") or 0) + step) % len(playlist)
+            item = playlist[idx]
+            a.update({"index": idx, "url": store.media_url("audio", item["file"]),
+                      "name": item.get("name", ""), "seek": 0.0,
+                      "seek_id": a["seek_id"] + 1, "playing": True, "duration": 0})
+    elif action == "audio.seek":
+        a = HUB.state["audio"]
+        a["seek"] = float(d.get("time") or 0)
+        a["seek_id"] += 1
+    elif action == "audio.volume":
+        HUB.state["audio"]["volume"] = max(0.0, min(1.0, float(d.get("volume") or 0)))
+    elif action == "audio.mute":
+        HUB.state["audio"]["muted"] = bool(d.get("muted"))
+    elif action == "audio.repeat":
+        HUB.state["audio"]["repeat"] = d.get("repeat", "all")
+    elif action == "audio.fade":
+        HUB.state["audio"]["fade_ms"] = max(0, min(5000, int(d.get("fade_ms") or 0)))
+    elif action == "audio.stop":
+        a = HUB.state["audio"]
+        a.update({"playing": False, "seek": 0.0, "seek_id": a["seek_id"] + 1})
+    elif action == "audio.duration":
+        HUB.state["audio"]["duration"] = float(d.get("duration") or 0)
+
+    elif action == "yt.load":
+        url = (d.get("url") or "").strip()
+        res = youtube.resolve(url)
+        y = HUB.state["yt"]
+        if not res.get("ok"):
+            y["error"] = res.get("error", "재생 주소를 가져오지 못했습니다.")
+            vid = _yt_video_id(url)
+            if vid:  # 광고 없는 직접 재생이 막히면 기본(임베드) 재생으로 넘어간다
+                embed = ("https://www.youtube-nocookie.com/embed/" + vid +
+                         "?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
+                y.update({"url": url, "title": "유튜브 (기본 재생)", "kind": "embed",
+                          "play_url": embed, "playing": True, "is_live": False,
+                          "duration": 0, "thumb": "", "seek_id": y["seek_id"] + 1})
+                set_screen("youtube")
+                HUB.state["black"] = False
+                extra["yt"] = {"ok": False, "embed": True, "error": y["error"],
+                               "message": "광고 없는 재생이 차단되어 기본 재생으로 열었습니다. 광고가 나올 수 있습니다."}
+            else:
+                extra["yt"] = {"ok": False, "error": y["error"]}
+        else:
+            tok = _register_stream(res["direct"])
+            if res["kind"] == "hls":
+                play_url = f"/yt/hls/{tok}/playlist.m3u8"
+            else:
+                play_url = f"/yt/stream/{tok}"
+            y.update({"url": url, "title": res.get("title", ""),
+                      "kind": res["kind"], "play_url": play_url,
+                      "direct": res["direct"], "playing": True, "seek": 0.0,
+                      "seek_id": y["seek_id"] + 1, "is_live": res.get("is_live", False),
+                      "duration": res.get("duration") or 0,
+                      "thumb": res.get("thumbnail") or "", "error": ""})
+            set_screen("youtube")
+            HUB.state["black"] = False
+            rec = lib.setdefault("yt_recent", [])
+            rec = [r for r in rec if r.get("url") != url]
+            rec.insert(0, {"url": url, "title": res.get("title", ""), "at": time.time()})
+            lib["yt_recent"] = rec[:12]
+            store.save_library(lib)
+            extra["yt"] = {"ok": True, "title": res.get("title", ""),
+                           "is_live": res.get("is_live", False), "kind": res["kind"]}
+    elif action in ("yt.toggle", "yt.play", "yt.pause"):
+        y = HUB.state["yt"]
+        if action == "yt.toggle":
+            y["playing"] = not y["playing"]
+        else:
+            y["playing"] = action == "yt.play"
+        if y.get("play_url"):
+            set_screen("youtube")
+    elif action == "yt.volume":
+        HUB.state["yt"]["volume"] = max(0.0, min(1.0, float(d.get("volume") or 0)))
+    elif action == "yt.stop":
+        y = HUB.state["yt"]
+        y.update({"playing": False, "play_url": "", "url": "", "title": ""})
+        if HUB.state["screen"] == "youtube":
+            set_screen("blank")
+
+    elif action == "style.update":
+        style = HUB.state["style"]
+        for k, v in (d.get("style") or {}).items():
+            style[k] = v
+        lib["style"] = dict(style)
+        store.save_library(lib)
+        # 표시 중인 자막도 새 스타일로 다시 계산
+        st = HUB.state["text"]
+        if st.get("kind") in ("text", "lyrics") and st.get("item_id"):
+            items = _item_list(st["kind"])
+            item = next((x for x in items if x.get("id") == st["item_id"]), None)
+            if item:
+                HUB.state["text"] = _text_payload(st["kind"], item, st.get("chunk", 0))
+
+    elif action == "standby.update":
+        sb = HUB.state["standby"]
+        for k, v in (d.get("standby") or {}).items():
+            sb[k] = v
+        lib["standby"] = dict(sb)
+        store.save_library(lib)
+
+    elif action == "media.progress":
+        a = HUB.state["audio"]
+        v = HUB.state["video"]
+        if d.get("audio_time") is not None:
+            a["time"] = float(d.get("audio_time") or 0)
+        if d.get("audio_duration"):
+            a["duration"] = float(d.get("audio_duration") or 0)
+        if d.get("video_time") is not None:
+            v["time"] = float(d.get("video_time") or 0)
+        if d.get("video_duration"):
+            v["duration"] = float(d.get("video_duration") or 0)
+
+    elif action == "message":
+        HUB.state["message"] = d.get("text", "")
+    else:
+        raise ValueError(f"알 수 없는 동작: {action}")
+
+    return extra
+
+
+# --------------------------------------------------------------- 라우트
+
+@APP.get("/")
+def index():
+    return render_template("controller.html", version=store.VERSION)
+
+
+@APP.get("/output")
+def output():
+    return render_template("output.html", version=store.VERSION)
+
+
+@APP.get("/remote")
+def remote():
+    return render_template("remote.html", version=store.VERSION)
+
+
+@APP.get("/api/state")
+def api_state():
+    return jsonify(HUB.snapshot())
+
+
+@APP.get("/api/events")
+def api_events():
+    role = request.args.get("role", "controller")
+    if role not in ("controller", "output", "remote", "preview"):
+        role = "controller"
+
+    def gen():
+        HUB.bump(role, 1)
+        last = -1
+        try:
+            first = HUB.snapshot()
+            yield "retry: 1500\n\n"
+            yield "data: " + json.dumps({"type": "state", "state": first}, ensure_ascii=False) + "\n\n"
+            last = first["rev"]
+            while True:
+                with HUB.lock:
+                    ok = HUB.lock.wait_for(lambda: HUB.state["rev"] != last, timeout=15)
+                    rev = HUB.state["rev"]
+                    data = None
+                    if ok and rev != last:
+                        data = json.loads(json.dumps(HUB.state))
+                        data["clients"] = dict(HUB.clients)
+                    last = rev
+                if data is not None:
+                    yield "data: " + json.dumps({"type": "state", "state": data}, ensure_ascii=False) + "\n\n"
+                else:
+                    yield ": ping\n\n"
+        except GeneratorExit:
+            pass
+        finally:
+            HUB.bump(role, -1)
+
+    return Response(stream_with_context(gen()), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                             "X-Accel-Buffering": "no"})
+
+
+@APP.post("/api/do")
+def api_do():
+    payload = request.get_json(silent=True) or {}
+    action = payload.get("action") or ""
+    try:
+        extra = HUB.mutate(lambda st: apply_action(action, payload))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"{type(exc).__name__}: {exc}"}), 500
+    return jsonify({"ok": True, **(extra or {}), "state": HUB.snapshot()})
+
+
+@APP.get("/api/info")
+def api_info():
+    ip = _lan_ip()
+    url = f"http://{ip}:{PORT}/remote"
+    return jsonify({"app": "deoksin-presenter", "ip": ip, "port": PORT, "remote_url": url,
+                    "local_url": f"http://127.0.0.1:{PORT}/",
+                    "lan_url": f"http://{ip}:{PORT}/",
+                    "version": store.VERSION, "data_dir": str(store.data_dir()),
+                    "hostname": socket.gethostname()})
+
+
+@APP.get("/qr.png")
+def qr_png():
+    text = request.args.get("text") or _remote_url()
+    size = int(request.args.get("size") or 240)
+    qr = qrcode.QRCode(box_size=8, border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+    qr.add_data(text)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="#0b1020", back_color="white").convert("RGB")
+    img = img.resize((size, size))
+    import io
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=0)
+
+
+# --------------------------------------------------------------- 라이브러리
+
+@APP.get("/api/library")
+def api_library():
+    return jsonify(store.load_library())
+
+
+@APP.post("/api/library")
+def api_library_save():
+    data = request.get_json(silent=True) or {}
+    lib = store.load_library()
+    for key in ("texts", "lyrics", "order", "audio", "video", "images"):
+        if key in data and isinstance(data[key], list):
+            lib[key] = data[key]
+    for key in ("standby", "style"):
+        if key in data and isinstance(data[key], dict):
+            lib[key] = data[key]
+    if "yt_recent" in data and isinstance(data["yt_recent"], list):
+        lib["yt_recent"] = data["yt_recent"]
+    store.save_library(lib)
+    if "style" in data:
+        HUB.mutate(lambda st: st["style"].update(data["style"]))
+    if "standby" in data:
+        HUB.mutate(lambda st: st["standby"].update(data["standby"]))
+    return jsonify({"ok": True, "library": lib})
+
+
+def _kind_folder(kind: str) -> str:
+    return {"audio": "audio", "video": "video", "image": "images"}.get(kind, kind)
+
+
+@APP.post("/api/upload")
+def api_upload():
+    kind = request.args.get("kind") or request.form.get("kind") or "image"
+    folder = _kind_folder(kind)
+    if folder not in ("audio", "video", "images", "fonts"):
+        abort(400)
+    lib = store.load_library()
+    section = {"audio": "audio", "video": "video", "images": "images"}.get(folder, folder)
+    added = []
+    files = request.files.getlist("file") or request.files.getlist("files")
+    for f in files:
+        if not f or not f.filename:
+            continue
+        item = store.save_upload(folder, f.filename, f.stream)
+        item["url"] = store.media_url(folder, item["file"])
+        added.append(item)
+    if added:
+        lib.setdefault(section, []).extend(added)
+        store.save_library(lib)
+    return jsonify({"ok": bool(added), "items": added})
+
+
+@APP.get("/media/<kind>/<path:file>")
+def media(kind, file):
+    folder = _kind_folder(kind)
+    p = store.find_media(folder, file)
+    if not p:
+        abort(404)
+    return send_file(p, conditional=True, max_age=0)
+
+
+@APP.get("/pptx/image/<deck_id>/<path:file>")
+def pptx_image(deck_id, file):
+    base = (store.deck_path(deck_id) / "images").resolve()
+    p = (base / file).resolve()
+    if base not in p.parents or not p.exists():
+        abort(404)
+    return send_file(p, conditional=True, max_age=0)
+
+
+# --------------------------------------------------------------- PPT
+
+@APP.get("/api/pptx")
+def api_pptx_list():
+    return jsonify({"ok": True, "decks": store.list_decks()})
+
+
+@APP.post("/api/pptx/upload")
+def api_pptx_upload():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"ok": False, "error": "파일이 없습니다."}), 400
+    if not f.filename.lower().endswith((".pptx", ".pptm")):
+        return jsonify({"ok": False, "error": ".pptx 파일만 등록할 수 있습니다."}), 400
+    deck_id = "deck_" + uuid.uuid4().hex[:10]
+    folder = store.deck_path(deck_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    src = folder / store.safe_name(f.filename)
+    f.save(src)
+    try:
+        deck = pptx_model.import_pptx(src, deck_id, folder)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"PPT를 읽지 못했습니다: {exc}"}), 400
+    store.save_deck(deck)
+    try:
+        src.unlink()
+    except Exception:
+        pass
+    return jsonify({"ok": True, "deck": {"id": deck["id"], "name": deck["name"],
+                                        "slides": len(deck["slides"])}})
+
+
+@APP.get("/api/pptx/<deck_id>")
+def api_pptx_get(deck_id):
+    deck = store.load_deck(deck_id)
+    if not deck:
+        abort(404)
+    return jsonify({"ok": True, "deck": deck})
+
+
+@APP.post("/api/pptx/<deck_id>")
+def api_pptx_save(deck_id):
+    deck = request.get_json(silent=True)
+    if not isinstance(deck, dict) or not deck.get("slides"):
+        return jsonify({"ok": False, "error": "덱 데이터가 올바르지 않습니다."}), 400
+    deck["id"] = deck_id
+    store.save_deck(deck)
+    st = HUB.state["slide"]
+    if st.get("deck_id") == deck_id and st.get("slide"):
+        idx = min(int(st.get("index") or 0), len(deck["slides"]) - 1)
+        HUB.mutate(lambda s: s.__setitem__("slide", {
+            "deck_id": deck_id, "name": deck.get("name", ""), "index": idx,
+            "total": len(deck["slides"]), "slide": deck["slides"][idx],
+            "w": deck.get("width", 12192000), "h": deck.get("height", 6858000)}))
+    return jsonify({"ok": True})
+
+
+@APP.delete("/api/pptx/<deck_id>")
+def api_pptx_delete(deck_id):
+    ok = store.delete_deck(deck_id)
+    return jsonify({"ok": ok})
+
+
+@APP.get("/api/pptx/<deck_id>/export")
+def api_pptx_export(deck_id):
+    deck = store.load_deck(deck_id)
+    if not deck:
+        abort(404)
+    out = store.data_dir() / f"{deck_id}_export.pptx"
+    try:
+        pptx_model.export_pptx(deck, out)
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"내보내기 실패: {exc}"}), 500
+    name = re.sub(r"\.(pptx|pptm)$", "", deck.get("name") or "발표", flags=re.I) + "_편집본.pptx"
+    return send_file(out, as_attachment=True, download_name=name,
+                     mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+@APP.post("/api/pptx/new")
+def api_pptx_new():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "새 발표").strip() or "새 발표"
+    count = max(1, min(30, int(data.get("slides") or 1)))
+    deck = pptx_model.new_deck(name, count)
+    store.save_deck(deck)
+    return jsonify({"ok": True, "deck": deck})
+
+
+# --------------------------------------------------------------- 유튜브 프록시
+
+@APP.get("/yt/stream/<tok>")
+def yt_stream(tok):
+    info = STREAM_TOKENS.get(tok)
+    if not info:
+        abort(404)
+    headers = _proxy_headers({"Range": request.headers.get("Range")})
+    try:
+        r = requests.get(info["url"], headers=headers, stream=True, timeout=40)
+    except Exception as exc:
+        abort(502, description=str(exc))
+    resp = Response(stream_with_context(r.iter_content(chunk_size=128 * 1024)),
+                    status=r.status_code)
+    for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+        if h in r.headers:
+            resp.headers[h] = r.headers[h]
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _rewrite_playlist(text: str, base: str, tok: str) -> str:
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            out.append("")
+            continue
+        if s.startswith("#"):
+            def repl(m):
+                target = urljoin(base, m.group(2))
+                return f'{m.group(1)}/yt/hls/{tok}/seg?u={_b64(target)}"'
+            out.append(re.sub(r'(URI=")([^"]+)"', repl, line))
+        else:
+            target = urljoin(base, s)
+            out.append(f"/yt/hls/{tok}/seg?u={_b64(target)}")
+    return "\n".join(out)
+
+
+@APP.get("/yt/hls/<tok>/<path:rest>")
+def yt_hls(tok, rest):
+    info = STREAM_TOKENS.get(tok)
+    if not info:
+        abort(404)
+    if rest in ("playlist.m3u8", "index.m3u8", "playlist"):
+        base = info["url"]
+        try:
+            r = requests.get(base, headers=_proxy_headers(), timeout=25)
+        except Exception as exc:
+            abort(502, description=str(exc))
+        if r.status_code >= 400:
+            abort(r.status_code)
+        body = _rewrite_playlist(r.text, r.url or base, tok)
+        return Response(body, mimetype="application/vnd.apple.mpegurl",
+                        headers={"Cache-Control": "no-store"})
+    if rest == "seg":
+        target = _unb64(request.args.get("u", ""))
+        if not target:
+            abort(400)
+        headers = _proxy_headers({"Range": request.headers.get("Range")})
+        try:
+            r = requests.get(target, headers=headers, stream=True, timeout=40)
+        except Exception as exc:
+            abort(502, description=str(exc))
+        resp = Response(stream_with_context(r.iter_content(chunk_size=128 * 1024)),
+                        status=r.status_code)
+        for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+            if h in r.headers:
+                resp.headers[h] = r.headers[h]
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    abort(404)
+
+
+@APP.get("/health")
+def health():
+    return jsonify({"ok": True, "rev": HUB.state["rev"]})
+
+
+# --------------------------------------------------------------- 실행
+
+def _free_port(preferred: int) -> int:
+    for port in range(preferred, preferred + 30):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+    return preferred
+
+
+def _edge_candidates():
+    if os.name != "nt":
+        return []
+    bases = [os.environ.get("PROGRAMFILES(X86)", ""), os.environ.get("PROGRAMFILES", ""),
+             os.environ.get("LOCALAPPDATA", "")]
+    out = []
+    for b in bases:
+        if not b:
+            continue
+        out.append(os.path.join(b, "Microsoft", "Edge", "Application", "msedge.exe"))
+        out.append(os.path.join(b, "Google", "Chrome", "Application", "chrome.exe"))
+    return out
+
+
+def open_app_window(url: str):
+    for cand in _edge_candidates():
+        if cand and os.path.exists(cand):
+            try:
+                subprocess.Popen([cand, f"--app={url}", "--start-maximized",
+                                  "--window-size=1500,950",
+                                  "--autoplay-policy=no-user-gesture-required"])
+                return True
+            except Exception:
+                continue
+    try:
+        webbrowser.open(url)
+        return True
+    except Exception:
+        return False
+
+
+def print_banner(url: str, remote_url: str, port: int):
+    line = "=" * 62
+    print(line)
+    print("  🎬  덕신예배송출기 v" + store.VERSION + "  (예배 자막·PPT·영상 송출)")
+    print(line)
+    print(f"  · 컨트롤러 : {url}")
+    print(f"  · 송출창   : 컨트롤러 상단 [📺 송출창 열기] 버튼")
+    print(f"  · 핸드폰 리모컨 : {remote_url}")
+    print(f"  · 데이터 폴더 : {store.data_dir()}")
+    print(line)
+    print("  이 창을 닫으면 프로그램이 종료됩니다. (최소화해 두세요)")
+    print("  휴대폰이 접속되지 않으면 Windows 방화벽 허용(개인 네트워크)을 확인하세요.")
+    print(line, flush=True)
+
+
+def _existing_instance(base_port: int):
+    for port in range(base_port, base_port + 5):
+        try:
+            r = requests.get(f"http://127.0.0.1:{port}/api/info", timeout=0.4)
+            if r.ok and r.json().get("app") == "deoksin-presenter":
+                return r.json()
+        except Exception:
+            continue
+    return None
+
+
+def main():
+    global PORT, HUB
+    parser = argparse.ArgumentParser(description="덕신예배송출기")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PRESENTER_PORT", 8765)))
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--host", default="0.0.0.0")
+    args = parser.parse_args()
+
+    existing = _existing_instance(args.port)
+    if existing and not args.no_browser:
+        url = existing.get("local_url") or f"http://127.0.0.1:{existing['port']}/"
+        print(f"이미 실행 중입니다. 기존 창을 엽니다: {url}")
+        open_app_window(url)
+        return
+    PORT = _free_port(args.port)
+    HUB = Hub(initial_state(PORT))
+    url = f"http://127.0.0.1:{PORT}/"
+    remote_url = _remote_url()
+    print_banner(url, remote_url, PORT)
+    if not args.no_browser:
+        threading.Timer(1.2, lambda: open_app_window(url)).start()
+    try:
+        APP.run(host=args.host, port=PORT, threaded=True, debug=False, use_reloader=False)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
