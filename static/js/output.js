@@ -22,7 +22,11 @@
     document.documentElement.style.setProperty('--s', (window.innerHeight / 1080).toFixed(4));
   }
   setScale();
-  window.addEventListener('resize', () => { setScale(); fitSlide(); });
+  window.addEventListener('resize', () => {
+    setScale();
+    fitSlide();
+    if (S && (S.screen === 'text' || S.screen === 'blank')) paintText(S);
+  });
 
   if (PREVIEW) document.body.classList.add('preview');
   else {
@@ -94,16 +98,43 @@
     foot.style.display = ftext ? '' : 'none';
     foot.textContent = ftext;
 
-    // 넘칠 때 글자 크기 자동 줄이기
+    autoFitText(st);
+  }
+
+  function autoFitText(st) {
+    const box = $('textBox');
+    const lines = $('textLines');
+    const title = $('textTitle');
+    const foot = $('textFooter');
+    const cs = getComputedStyle(box);
+    const padTop = parseFloat(cs.paddingTop) || 0;
+    const padBottom = parseFloat(cs.paddingBottom) || 0;
+    if (box.clientHeight <= padTop + padBottom) return;
     const base = Number(st.size || 64);
-    let fs = base, guard = 0;
+    let fs = base;
+    const fits = () => {
+      const br = box.getBoundingClientRect();
+      const top = br.top + padTop - 2;
+      const bottom = br.bottom - padBottom + 2;
+      let minTop = Infinity, maxBottom = -Infinity;
+      const collect = (el) => {
+        if (!el || el.style.display === 'none' || !el.offsetHeight) return;
+        const r = el.getBoundingClientRect();
+        minTop = Math.min(minTop, r.top);
+        maxBottom = Math.max(maxBottom, r.bottom);
+      };
+      collect(title);
+      collect(lines);
+      collect(foot);
+      if (!isFinite(minTop)) return true;
+      return minTop >= top && maxBottom <= bottom;
+    };
     box.style.setProperty('--fs', fs);
-    requestAnimationFrame(() => {
-      while (guard++ < 30 && box.scrollHeight > box.clientHeight + 2) {
-        fs = fs * 0.95;
-        box.style.setProperty('--fs', fs);
-      }
-    });
+    let guard = 0;
+    while (guard++ < 80 && fs > base * 0.3 && !fits()) {
+      fs *= 0.94;
+      box.style.setProperty('--fs', fs);
+    }
   }
 
   // ------------------------------------------------------------ 슬라이드

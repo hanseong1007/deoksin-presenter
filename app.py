@@ -912,6 +912,11 @@ def _existing_instance(base_port: int):
 
 def main():
     global PORT, HUB
+    try:  # Windows 콘솔에서 한글·이모지가 깨지지 않게
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     parser = argparse.ArgumentParser(description="덕신예배송출기")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PRESENTER_PORT", 8765)))
     parser.add_argument("--no-browser", action="store_true")
