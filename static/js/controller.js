@@ -1113,6 +1113,12 @@
   window.addEventListener('resize', () => setTimeout(fitCanvas, 50));
   setInterval(() => { if (curTab === 'ppt') fitCanvas(); }, 1500);
 
+  // 🎼 악보→PPT 패널이 덱을 등록하면 PPT 탭에서 바로 연다
+  window.presenterDecksChanged = async function (id) {
+    switchTab('ppt');
+    try { await loadDecks(id); } catch (e) {}
+  };
+
   // 재생 중인 음악이 없으면 첫 곡을 현재로 표시
   init();
 })();

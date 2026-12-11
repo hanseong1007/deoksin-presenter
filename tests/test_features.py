@@ -51,6 +51,44 @@ def wait_state(pred, timeout=5.0):
     return state(), time.time() - t0
 
 
+def make_score_pages(n_pages=2):
+    """악보처럼 오선 5줄 + 가사를 그린 시험용 쪽 그림."""
+    from PIL import Image, ImageDraw, ImageFont
+    import random
+    random.seed(11)
+    out = []
+    font_path = None
+    for cand in ("/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Bold.otf",
+                 "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+                 "C:/Windows/Fonts/malgunbd.ttf"):
+        if Path(cand).exists():
+            font_path = cand
+            break
+    for pi in range(n_pages):
+        W, H = 1240, 1754
+        im = Image.new("RGB", (W, H), "white")
+        d = ImageDraw.Draw(im)
+        if font_path:
+            d.text((80, 60), f"시험 악보 {pi + 1}", font=ImageFont.truetype(font_path, 34), fill=(20, 20, 20))
+        y = 150
+        for sys_i in range(5 - pi):
+            for li in range(5):
+                d.line([(80, y + li * 12), (1160, y + li * 12)], fill=(35, 35, 35), width=2)
+            x = 150
+            while x < 1080:
+                cy = y + random.randint(0, 8) * 6
+                d.ellipse([x, cy - 6, x + 16, cy + 6], fill=(20, 20, 20))
+                d.line([(x + 15, cy), (x + 15, cy - 34)], fill=(20, 20, 20), width=2)
+                x += random.choice([42, 46, 50])
+            if font_path:
+                d.text((150, y + 86), "주 은혜임을 나는 노래하네", font=ImageFont.truetype(font_path, 26), fill=(25, 25, 25))
+            y += 170
+        p = Path(f"/tmp/score_page{pi + 1}.png")
+        im.save(p)
+        out.append(str(p))
+    return out
+
+
 def main():
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
@@ -198,6 +236,52 @@ def main():
         except Exception as e:
             text_ok = False
         check("PPTX 내보내기(.pptx 열림)", ok_size and text_ok, f"{len(exp.content)} bytes")
+
+        # ---------------------------------------------------------- 3-1 악보→PPT
+        score_pages = make_score_pages(2)
+        page.click("#btnScorePpt")
+        page.wait_for_timeout(600)
+        check("악보→PPT 패널 열림", page.locator("#scoreModal.open").count() == 1)
+        page.set_input_files("#smFiles", score_pages)
+        page.wait_for_function(
+            "() => document.getElementById('smMake').textContent.indexOf('0장') < 0", timeout=60000)
+        page.wait_for_timeout(400)
+        lines = page.locator("#smStage .smline").count()
+        check("악보 자동 단 분할", lines >= 3, f"분할선 {lines}개")
+        page.fill("#smTitle", "주 은혜임을")
+        page.dispatch_event("#smTitle", "input")
+        page.wait_for_timeout(500)
+        page.screenshot(path=str(SHOTS / "10_score_modal.png"))
+        before = set(d["id"] for d in requests.get(BASE + "/api/pptx").json()["decks"])
+        page.click("#smMake")
+        page.wait_for_timeout(7000)
+        decks = requests.get(BASE + "/api/pptx").json()["decks"]
+        new_decks = [d for d in decks if d["id"] not in before]
+        check("악보 덱 등록", len(new_decks) == 1 and new_decks[0]["slides"] >= 4, new_decks)
+        score_id = new_decks[0]["id"] if new_decks else ""
+        if score_id:
+            sdeck = requests.get(BASE + f"/api/pptx/{score_id}", timeout=20).json()["deck"]
+            full = [sh for sl in sdeck["slides"] for sh in sl["shapes"]
+                    if sh.get("type") == "image" and sh.get("x") == 0 and sh.get("y") == 0
+                    and sh.get("w") == 1 and sh.get("h") == 1]
+            check("악보 슬라이드 = 16:9 그림 꽉 채움", len(full) == len(sdeck["slides"]) >= 4,
+                  f"{len(sdeck['slides'])}장 중 {len(full)}장")
+            sexp = requests.get(BASE + f"/api/pptx/{score_id}/export", timeout=90)
+            sp = Path("/tmp/score_deck_export.pptx")
+            sp.write_bytes(sexp.content)
+            try:
+                from pptx import Presentation as _Prs
+                prs = _Prs(str(sp))
+                pics = sum(1 for sl in prs.slides for sh in sl.shapes if sh.shape_type == 13)
+                ok169 = abs(prs.slide_width / prs.slide_height - 16 / 9) < 0.001
+                check("악보 PPTX 내보내기", ok169 and pics == len(prs.slides) >= 4,
+                      f"{len(prs.slides)}장 · 그림 {pics} · {len(sexp.content)} bytes")
+            except Exception as exc:
+                check("악보 PPTX 내보내기", False, exc)
+        page.screenshot(path=str(SHOTS / "11_score_deck_in_ppt.png"))
+        page.click("#btnScorePpt")
+        page.wait_for_timeout(300)
+        page.click("#smClose")
 
         # 슬라이드 내장 소리
         with open(SAMPLES.parent / "tests" / "fixtures" / "audio_slide.pptx", "rb") as f:
@@ -353,7 +437,8 @@ def main():
         page.screenshot(path=str(SHOTS / "01_controller.png"))
         browser.close()
 
-    errs = [e for e in console_errors if "favicon" not in e]
+    # compute-pressure 경고는 유튜브 iframe(구글 플레이어)이 내는 브라우저 정책 메시지로 앱 오류가 아니다
+    errs = [e for e in console_errors if "favicon" not in e and "compute-pressure" not in e]
     check("콘솔 오류 0건", len(errs) == 0, errs[:5])
     passed = sum(1 for r in results if r["ok"])
     print(json.dumps({"passed": passed, "total": len(results), "fail": [r for r in results if not r["ok"]],

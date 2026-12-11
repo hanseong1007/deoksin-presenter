@@ -32,7 +32,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from presenter import powerpoint, pptx_model, store, youtube  # noqa: E402
+from presenter import powerpoint, pptx_model, score_pptx, store, youtube  # noqa: E402
 
 APP = Flask(__name__, static_folder=str(BASE_DIR / "static"),
             template_folder=str(BASE_DIR / "templates"))
@@ -819,6 +819,34 @@ def api_pptx_source(deck_id):
     if not p.exists():
         abort(404)
     return send_file(p, as_attachment=True, download_name=deck.get("name") or "presentation.pptx")
+
+
+@APP.post("/api/score/deck")
+def api_score_deck():
+    """🎼 악보→PPT — 브라우저가 그린 16:9 슬라이드 그림들을 발표 덱으로 묶는다."""
+    name = (request.form.get("name") or "악보").strip() or "악보"
+    bg = (request.form.get("bg") or "#0B0F14").strip()
+    files = request.files.getlist("files") or request.files.getlist("file")
+    files = [f for f in files if f and f.filename]
+    if not files:
+        return jsonify({"ok": False, "error": "슬라이드 그림이 없습니다."}), 400
+    if len(files) > 120:
+        return jsonify({"ok": False, "error": "한 번에 120장까지만 만들 수 있습니다."}), 400
+    deck_id = "deck_" + uuid.uuid4().hex[:10]
+    folder = score_pptx.deck_folder_images(deck_id)
+    paths = []
+    for i, f in enumerate(files, 1):
+        ext = ".jpg"
+        low = (f.filename or "").lower()
+        if low.endswith(".png"):
+            ext = ".png"
+        p = folder / f"score{i:03d}{ext}"
+        f.save(p)
+        paths.append(p)
+    deck = score_pptx.deck_from_images(name, deck_id, paths, bg=bg)
+    store.save_deck(deck)
+    return jsonify({"ok": True, "deck": {"id": deck["id"], "name": deck["name"],
+                                        "slides": len(deck["slides"])}})
 
 
 @APP.get("/api/powerpoint/status")

@@ -416,3 +416,57 @@ body.tab-ppt .canvasbox{background:#05070d}
 .pprow select{background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
 .pptpower .btn{padding:6px 10px;font-size:12px}
 .pptpower.off{opacity:.65}
+
+/* ---------------------------------------------------------------- 악보→PPT */
+.btn.gold{background:linear-gradient(180deg,#ffe6a1,#f0c04a);border-color:#f0c04a;color:#2b1c00}
+#scoreModal{z-index:90}
+#scoreModal .scoremodal{
+  position:relative;margin:3vh auto;width:min(1180px,96vw);max-height:94vh;overflow:auto;
+  background:linear-gradient(180deg,#121c31,#0b1322);border:1px solid var(--line2);
+  border-radius:18px;box-shadow:0 30px 80px rgba(0,0,0,.65);padding:16px 18px 18px;
+}
+#scoreModal .smhead{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+#scoreModal .smhead b{font-size:16px}
+#scoreModal .smhead .spacer{flex:1}
+#scoreModal .smbody{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start}
+#scoreModal .smmainbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+#scoreModal .smstage{
+  position:relative;display:flex;justify-content:center;background:#0a1120;border:1px solid var(--line2);
+  border-radius:12px;padding:8px;min-height:220px;overflow:auto;margin-top:8px;
+}
+#scoreModal .smstage .smempty{color:var(--muted);font-size:13px;padding:60px 10px;text-align:center;width:100%}
+#scoreModal .smimgwrap{position:relative;display:inline-block;line-height:0;max-width:100%}
+#scoreModal .smimgwrap img{max-width:100%;max-height:62vh;height:auto;display:block;border-radius:6px;user-select:none;-webkit-user-drag:none}
+#scoreModal .smline{position:absolute;left:-6px;right:-6px;height:0;border-top:2px dashed #ff7a63;pointer-events:none}
+#scoreModal .smline .grip{position:absolute;left:0;right:0;top:-10px;height:20px;pointer-events:auto;cursor:ns-resize;touch-action:none}
+#scoreModal .smline .grip::after{content:'';position:absolute;left:0;top:9px;width:20px;height:5px;border-radius:3px;background:#ff7a63;box-shadow:0 0 0 2px #0b1322}
+#scoreModal .smline .kill{
+  position:absolute;right:-8px;top:-12px;width:22px;height:22px;border-radius:50%;border:0;
+  background:#ff7a63;color:#2b0b06;font-weight:900;font-size:12px;line-height:22px;text-align:center;
+  cursor:pointer;pointer-events:auto;padding:0;
+}
+#scoreModal .mpages{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+#scoreModal .mpages button{
+  border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--text);
+  border-radius:8px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;
+}
+#scoreModal .mpages button.on{background:var(--gold);color:#2b1c00;border-color:var(--gold)}
+#scoreModal .smside{display:flex;flex-direction:column}
+#scoreModal .smside input[type=text]{
+  background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:9px;padding:9px 11px;outline:none;color:var(--text);
+}
+#scoreModal .smthemes{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+#scoreModal .smthemes button{border:2px solid var(--line2);background:#0e1728;border-radius:9px;padding:0;overflow:hidden;cursor:pointer}
+#scoreModal .smthemes button i{display:block;width:100%;aspect-ratio:16/9;background-size:cover;background-position:center}
+#scoreModal .smthemes button span{display:block;font-size:10px;font-weight:700;padding:3px 2px;color:var(--muted)}
+#scoreModal .smthemes button.on{border-color:var(--gold)}
+#scoreModal .smthemes button.on span{color:var(--gold)}
+#scoreModal .seg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden;margin-top:2px}
+#scoreModal .seg button{border:0;background:transparent;color:var(--text);padding:7px 10px;font-weight:700;font-size:12px;cursor:pointer}
+#scoreModal .seg button.on{background:var(--gold);color:#2b1c00}
+#scoreModal .smpreview{background:#05080f;border-radius:11px;padding:6px;margin-top:10px}
+#scoreModal .smpreview canvas{width:100%;height:auto;aspect-ratio:16/9;display:block;border-radius:7px;background:#111}
+@media (max-width:900px){
+  #scoreModal .smbody{grid-template-columns:1fr}
+  #scoreModal .scoremodal{width:96vw;max-height:94vh}
+}
