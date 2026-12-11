@@ -27,7 +27,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "unittest", "pydoc", "test", "distutils"],
+    excludes=["tkinter", "unittest", "pydoc", "test"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
