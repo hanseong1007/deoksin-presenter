@@ -7,6 +7,7 @@
   const layers = {
     standby: $('standbyLayer'), text: $('textLayer'), slide: $('slideLayer'),
     image: $('imageLayer'), video: $('videoLayer'), youtube: $('ytLayer'),
+    powerpoint: $('pptLayer'),
   };
   const videoEl = $('videoEl');
   const ytEl = $('ytEl');
@@ -149,7 +150,7 @@
     const box = $('slideBox');
     box.style.width = Math.floor(sw) + 'px';
     box.style.height = Math.floor(sh) + 'px';
-    window.renderSlide(box, info.slide, { width: w, height: h });
+    window.renderSlide(box, info.slide, { width: w, height: h }, { step: info.step });
   }
 
   // ------------------------------------------------------------ 영상/소리
@@ -344,7 +345,7 @@
       if (key !== textKey) { textKey = key; paintText(state); }
     } else if (screen === 'slide') {
       only('slide');
-      const key = JSON.stringify([state.slide.deck_id, state.slide.index, state.slide.slide]);
+      const key = JSON.stringify([state.slide.deck_id, state.slide.index, state.slide.step, state.slide.slide]);
       if (key !== slideKey) {
         slideKey = key;
         if (state.slide && state.slide.slide) fitSlide();
@@ -355,6 +356,7 @@
       if (url && imageKey !== url) { imageKey = url; $('imageEl').src = url; }
     } else if (screen === 'video') only('video');
     else if (screen === 'youtube') only('youtube');
+    else if (screen === 'powerpoint') only('powerpoint');
     else only(null);
 
     if (screen !== 'video') { if (!videoEl.paused) videoEl.pause(); }
@@ -364,7 +366,25 @@
     syncAudio(state.audio);
     syncYt(state.yt);
 
-    $('blackLayer').classList.toggle('on', !!state.black);
+    const pptActive = !!(state.ppt && state.ppt.active);
+    $('blackLayer').classList.toggle('on', !!state.black && !pptActive);
+
+    // 슬라이드에 들어 있는 소리(배경음악·효과음)
+    const sa = $('slideAudio');
+    const sl = state.slide || {};
+    const wantAudio = screen === 'slide' && sl.slide_audio !== false &&
+      sl.slide && sl.slide.audio && sl.slide.audio.url;
+    if (wantAudio && sa.dataset.url !== sl.slide.audio.url) {
+      sa.dataset.url = sl.slide.audio.url;
+      sa.src = sl.slide.audio.url;
+      sa.currentTime = 0;
+      if (PREVIEW) sa.muted = true;
+      sa.play().catch(() => needTap());
+    } else if (!wantAudio && sa.dataset.url) {
+      sa.pause();
+      sa.removeAttribute('src');
+      sa.dataset.url = '';
+    }
   }
 
   // ------------------------------------------------------------ 서버 연결

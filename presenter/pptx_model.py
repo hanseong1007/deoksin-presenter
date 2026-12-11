@@ -175,6 +175,7 @@ def _text_shape(shape, W, H, tf=None):
     return {
         "type": "text",
         "id": uuid.uuid4().hex[:8],
+        "pptx_id": str(getattr(shape, "shape_id", "")),
         **box,
         "align": align,
         "valign": valign,
@@ -205,6 +206,7 @@ def _picture_shape(shape, W, H, deck_id, images_dir: Path, counter, tf=None):
     return {
         "type": "image",
         "id": uuid.uuid4().hex[:8],
+        "pptx_id": str(getattr(shape, "shape_id", "")),
         **_box(shape, W, H, tf),
         "src": f"/pptx/image/{deck_id}/{fname}",
         "file": fname,
@@ -235,6 +237,7 @@ def _table_shape(shape, W, H, tf=None):
     return {
         "type": "table",
         "id": uuid.uuid4().hex[:8],
+        "pptx_id": str(getattr(shape, "shape_id", "")),
         **_box(shape, W, H, tf),
         "rows": rows,
         "size": size,
@@ -277,6 +280,86 @@ def _shape_to_models(shape, W, H, deck_id, images_dir, counter, tf=None):
     return out
 
 
+def _timing_steps(slide, known_ids):
+    """PowerPoint 애니메이션(클릭할 때 한 컷씩) 순서를 읽는다."""
+    timing = slide.element.find(qn("p:timing"))
+    if timing is None:
+        return []
+    main = None
+    for ctn in timing.iter(qn("p:cTn")):
+        if ctn.get("nodeType") == "mainSeq":
+            main = ctn
+            break
+    if main is None:
+        return []
+    holder = main.find(qn("p:childTnLst"))
+    if holder is None:
+        return []
+    groups = []
+    for par in holder.findall(qn("p:par")):
+        items, seen = [], set()
+        for tgt in par.iter(qn("p:spTgt")):
+            sid = tgt.get("spid")
+            if not sid or sid not in known_ids:
+                continue
+            item = {"sid": sid}
+            tx = tgt.find(qn("p:txEl"))
+            if tx is not None:
+                rng = tx.find(qn("p:pRg"))
+                if rng is not None:
+                    try:
+                        item["from"] = int(rng.get("st", "0"))
+                        item["to"] = int(rng.get("end", item["from"]))
+                    except Exception:
+                        pass
+            key = (item["sid"], item.get("from"), item.get("to"))
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(item)
+        if items:
+            groups.append(items)
+    return groups
+
+
+def _auto_steps(slide):
+    """애니메이션 정보가 없을 때: 글자 상자의 두 번째 줄부터 한 줄씩 등장."""
+    texts = [sh for sh in slide.get("shapes", []) if sh.get("type") == "text"]
+    texts.sort(key=lambda sh: (round(sh.get("y", 0), 3), round(sh.get("x", 0), 3)))
+    groups = []
+    for sh in texts:
+        paras = sh.get("paragraphs") or []
+        for i in range(1, len(paras)):
+            if not (paras[i].get("text") or "").strip():
+                continue
+            groups.append([{"sid": sh["id"], "from": i, "to": i}])
+    return groups
+
+
+def _slide_audio(slide, deck_folder, index, deck_id):
+    """슬라이드에 들어 있는 소리(mp3·wav·m4a)를 꺼내 온다."""
+    out = []
+    try:
+        rels = list(slide.part.rels.values())
+    except Exception:
+        return out
+    media_dir = deck_folder / "media"
+    for rel in rels:
+        try:
+            if not rel.reltype.endswith("/audio"):
+                continue
+            part = rel.target_part
+            name = str(part.partname).rsplit("/", 1)[-1]
+            media_dir.mkdir(parents=True, exist_ok=True)
+            target = media_dir / f"s{index}_{name}"
+            target.write_bytes(part.blob)
+            out.append({"file": target.name,
+                        "url": f"/pptx/media/{deck_id}/{target.name}"})
+        except Exception:
+            continue
+    return out
+
+
 def _slide_bg(slide):
     try:
         fill = slide.background.fill
@@ -310,13 +393,39 @@ def import_pptx(src: Path, deck_id: str, deck_folder: Path) -> dict:
                 shapes.extend(_shape_to_models(shape, W, H, deck_id, images_dir, counter))
         except Exception as exc:  # 한 슬라이드가 깨져도 나머지는 살린다
             warnings.append(f"{si + 1}번 슬라이드 일부를 읽지 못했습니다: {exc}")
-        slides.append({
+        slide_model = {
             "id": uuid.uuid4().hex[:8],
             "bg": _slide_bg(slide),
             "bg_image": "",
             "shapes": shapes,
             "notes": _notes(slide),
-        })
+        }
+        known = {sh.get("pptx_id"): sh.get("id") for sh in shapes if sh.get("pptx_id")}
+        groups = []
+        for group in _timing_steps(slide, known):
+            converted = []
+            for item in group:
+                sid = known.get(item["sid"])
+                if not sid:
+                    continue
+                entry = {"sid": sid}
+                if "from" in item:
+                    entry["from"] = item["from"]
+                    entry["to"] = item.get("to", item["from"])
+                converted.append(entry)
+            if converted:
+                groups.append(converted)
+        slide_model["steps"] = groups
+        slide_model["steps_auto"] = False
+        if not groups:
+            auto = _auto_steps(slide_model)
+            if auto:
+                slide_model["steps"] = auto
+                slide_model["steps_auto"] = True
+        audios = _slide_audio(slide, deck_folder, si + 1, deck_id)
+        slide_model["audio"] = audios[0] if audios else None
+        slide_model["audios"] = audios
+        slides.append(slide_model)
     return {
         "id": deck_id,
         "name": src.name,

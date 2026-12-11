@@ -4,3 +4,4 @@ yt-dlp==2026.10.26
 qrcode==8.2
 pillow==13.0.0
 requests==2.34.2
+pywin32>=306; sys_platform == "win32"

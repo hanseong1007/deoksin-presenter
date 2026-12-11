@@ -148,3 +148,11 @@ body:not(.fs) #hintBadge{display:none !important}
 
 #ytEmbed{position:absolute;inset:0;width:100%;height:100%;border:0;display:none;background:#000}
 #ytEmbed.on{display:block}
+
+/* PowerPoint 원본 모드 안내 */
+#pptLayer{background:radial-gradient(900px 500px at 50% 0%,#1a2b4d 0%,#080d18 70%)}
+#pptLayer.on{display:flex;align-items:center;justify-content:center}
+.pptwrap{display:flex;flex-direction:column;align-items:center;gap:calc(16px * var(--s));text-align:center;padding:40px}
+.ppticon{font-size:calc(74px * var(--s))}
+.ppttitle{font-size:calc(34px * var(--s));font-weight:800;color:#eaf1ff}
+.pptsub{font-size:calc(20px * var(--s));color:#93a6c6;line-height:1.6}

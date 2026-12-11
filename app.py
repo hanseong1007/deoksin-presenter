@@ -32,7 +32,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from presenter import pptx_model, store, youtube  # noqa: E402
+from presenter import powerpoint, pptx_model, store, youtube  # noqa: E402
 
 APP = Flask(__name__, static_folder=str(BASE_DIR / "static"),
             template_folder=str(BASE_DIR / "templates"))
@@ -81,6 +81,7 @@ def initial_state(port: int) -> dict:
         "audio": _audio_state(),
         "yt": _yt_state(),
         "standby": dict(lib["standby"]),
+        "ppt": {"active": False, "file": "", "monitor": 1, "error": "", "version": ""},
         "clients": {},
         "server": {"port": port, "version": store.VERSION},
         "message": "",
@@ -176,6 +177,23 @@ def _text_payload(kind: str, item: dict, chunk: int) -> dict:
         "chunk_count": len(chunks), "title": item.get("title", ""),
         "lines": chunks[chunk], "footer": st.get("footer", ""),
         "index": index, "total": len(items),
+    }
+
+
+def _slide_payload(deck: dict, idx: int, step=None) -> dict:
+    idx = max(0, min(int(idx or 0), len(deck["slides"]) - 1))
+    slide = deck["slides"][idx]
+    total_steps = len(slide.get("steps") or [])
+    step_mode = bool(deck.get("step_mode", True))
+    if step is None:
+        step = 0 if step_mode else total_steps
+    step = max(0, min(int(step), total_steps))
+    return {
+        "deck_id": deck["id"], "name": deck.get("name", ""), "index": idx,
+        "total": len(deck["slides"]), "slide": slide,
+        "w": deck.get("width", 12192000), "h": deck.get("height", 6858000),
+        "step": step, "steps_total": total_steps, "step_mode": step_mode,
+        "slide_audio": bool(deck.get("slide_audio", True)),
     }
 
 
@@ -306,26 +324,61 @@ def apply_action(action: str, d: dict) -> dict:
     elif action == "slide.show":
         deck = store.load_deck(d.get("deck_id") or "")
         if deck and deck.get("slides"):
-            idx = max(0, min(int(d.get("index") or 0), len(deck["slides"]) - 1))
-            HUB.state["slide"] = {
-                "deck_id": deck["id"], "name": deck.get("name", ""), "index": idx,
-                "total": len(deck["slides"]), "slide": deck["slides"][idx],
-                "w": deck.get("width", 12192000), "h": deck.get("height", 6858000),
-            }
+            step = d.get("step")
+            HUB.state["slide"] = _slide_payload(deck, d.get("index") or 0,
+                                               step if step is not None else None)
             set_screen("slide")
             HUB.state["black"] = False
     elif action in ("slide.next", "slide.prev"):
         st = HUB.state["slide"]
         deck = store.load_deck(st.get("deck_id") or "")
         if deck and deck.get("slides"):
-            delta = 1 if action == "slide.next" else -1
-            idx = max(0, min(int(st.get("index") or 0) + delta, len(deck["slides"]) - 1))
-            HUB.state["slide"] = {
-                "deck_id": deck["id"], "name": deck.get("name", ""), "index": idx,
-                "total": len(deck["slides"]), "slide": deck["slides"][idx],
-                "w": deck.get("width", 12192000), "h": deck.get("height", 6858000),
-            }
+            idx = int(st.get("index") or 0)
+            step = int(st.get("step") or 0)
+            slide = deck["slides"][idx]
+            total_steps = len(slide.get("steps") or [])
+            step_mode = bool(deck.get("step_mode", True))
+            if action == "slide.next":
+                if step_mode and step < total_steps:
+                    HUB.state["slide"] = _slide_payload(deck, idx, step + 1)
+                else:
+                    HUB.state["slide"] = _slide_payload(deck, idx + 1, 0)
+            else:
+                if step_mode and step > 0:
+                    HUB.state["slide"] = _slide_payload(deck, idx, step - 1)
+                else:
+                    ni = max(0, idx - 1)
+                    nsteps = len(deck["slides"][ni].get("steps") or [])
+                    HUB.state["slide"] = _slide_payload(deck, ni, nsteps)
             set_screen("slide")
+    elif action == "powerpoint.open":
+        deck = store.load_deck(d.get("deck_id") or "")
+        if not deck:
+            extra["ppt"] = {"ok": False, "error": "PPT를 먼저 등록하세요."}
+        else:
+            res = powerpoint.open_show(deck, int(d.get("monitor") or 1))
+            extra["ppt"] = res
+            if res.get("ok"):
+                HUB.state["ppt"].update({"active": True, "file": deck.get("name", ""),
+                                         "monitor": res.get("monitor", 1),
+                                         "error": "", "version": res.get("version", "")})
+                set_screen("powerpoint")
+                HUB.state["black"] = False
+            else:
+                HUB.state["ppt"]["error"] = res.get("error", "")
+    elif action in ("powerpoint.next", "powerpoint.prev", "powerpoint.black",
+                    "powerpoint.end", "powerpoint.resume"):
+        cmd = action.split(".", 1)[1]
+        res = powerpoint.command(cmd)
+        extra["ppt"] = res
+        if cmd == "end":
+            HUB.state["ppt"]["active"] = False
+            if HUB.state["screen"] == "powerpoint":
+                set_screen("standby")
+        elif cmd == "black":
+            HUB.state["black"] = bool(res.get("black"))
+        elif cmd in ("next", "prev"):
+            HUB.state["ppt"]["stage"] = res.get("stage", "")
 
     elif action == "image.show":
         HUB.state["image"] = {"url": d.get("url", ""), "name": d.get("name", "")}
@@ -663,6 +716,15 @@ def media(kind, file):
     return send_file(p, conditional=True, max_age=0)
 
 
+@APP.get("/pptx/media/<deck_id>/<path:file>")
+def pptx_media(deck_id, file):
+    base = (store.deck_path(deck_id) / "media").resolve()
+    p = (base / file).resolve()
+    if base not in p.parents or not p.exists():
+        abort(404)
+    return send_file(p, conditional=True, max_age=0)
+
+
 @APP.get("/pptx/image/<deck_id>/<path:file>")
 def pptx_image(deck_id, file):
     base = (store.deck_path(deck_id) / "images").resolve()
@@ -689,17 +751,17 @@ def api_pptx_upload():
     deck_id = "deck_" + uuid.uuid4().hex[:10]
     folder = store.deck_path(deck_id)
     folder.mkdir(parents=True, exist_ok=True)
-    src = folder / store.safe_name(f.filename)
+    src = folder / "source" / store.safe_name(f.filename)
+    src.parent.mkdir(parents=True, exist_ok=True)
     f.save(src)
     try:
         deck = pptx_model.import_pptx(src, deck_id, folder)
     except Exception as exc:
         return jsonify({"ok": False, "error": f"PPT를 읽지 못했습니다: {exc}"}), 400
+    deck["source"] = "source/" + src.name
+    deck["step_mode"] = True
+    deck["slide_audio"] = True
     store.save_deck(deck)
-    try:
-        src.unlink()
-    except Exception:
-        pass
     return jsonify({"ok": True, "deck": {"id": deck["id"], "name": deck["name"],
                                         "slides": len(deck["slides"])}})
 
@@ -722,10 +784,8 @@ def api_pptx_save(deck_id):
     st = HUB.state["slide"]
     if st.get("deck_id") == deck_id and st.get("slide"):
         idx = min(int(st.get("index") or 0), len(deck["slides"]) - 1)
-        HUB.mutate(lambda s: s.__setitem__("slide", {
-            "deck_id": deck_id, "name": deck.get("name", ""), "index": idx,
-            "total": len(deck["slides"]), "slide": deck["slides"][idx],
-            "w": deck.get("width", 12192000), "h": deck.get("height", 6858000)}))
+        payload = _slide_payload(deck, idx, st.get("step", 0))
+        HUB.mutate(lambda s: s.__setitem__("slide", payload))
     return jsonify({"ok": True})
 
 
@@ -748,6 +808,22 @@ def api_pptx_export(deck_id):
     name = re.sub(r"\.(pptx|pptm)$", "", deck.get("name") or "발표", flags=re.I) + "_편집본.pptx"
     return send_file(out, as_attachment=True, download_name=name,
                      mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+@APP.get("/api/pptx/<deck_id>/source")
+def api_pptx_source(deck_id):
+    deck = store.load_deck(deck_id)
+    if not deck or not deck.get("source"):
+        abort(404)
+    p = store.deck_path(deck_id) / deck["source"]
+    if not p.exists():
+        abort(404)
+    return send_file(p, as_attachment=True, download_name=deck.get("name") or "presentation.pptx")
+
+
+@APP.get("/api/powerpoint/status")
+def api_ppt_status():
+    return jsonify(powerpoint.status())
 
 
 @APP.post("/api/pptx/new")

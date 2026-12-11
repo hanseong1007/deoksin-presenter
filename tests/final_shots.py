@@ -52,7 +52,14 @@ def main():
         page.click('[data-tab="ppt"]')
         page.set_input_files("#deckFile", str(ROOT / "samples" / "주일예배_예시.pptx"))
         page.wait_for_timeout(2600)
+        page.click("#slideRail .thumb >> nth=1")
+        page.wait_for_timeout(400)
         page.screenshot(path=str(SHOTS / "04_ppt_editor.png"))
+        page.click("#btnStepNext")
+        page.click("#btnStepNext")
+        page.click("#btnStepNext")
+        page.wait_for_timeout(500)
+        page.screenshot(path=str(SHOTS / "13_step_editor.png"))
 
         decks = requests.get(BASE + "/api/pptx").json()["decks"]
         did = decks[0]["id"]

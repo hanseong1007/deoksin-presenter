@@ -8,6 +8,7 @@
   let curTab = 'text';
   let sel = { text: null, lyric: null };
   let deck = null, deckId = '', slideIndex = 0, selectedShape = null, deckDirty = false;
+  let viewStep = 0, PP = null;
   let currentImage = null;
   let styleTimer = null;
 
@@ -47,7 +48,8 @@
 
   // ------------------------------------------------------------ 상태 반영
   const SCREEN_LABEL = { standby: '대기화면', text: '자막', slide: 'PPT', image: '사진',
-                         video: '동영상', youtube: '유튜브', blank: '배경만' };
+                         video: '동영상', youtube: '유튜브', blank: '배경만',
+                         powerpoint: 'PowerPoint' };
 
   function applyState(s) {
     ST = s;
@@ -76,6 +78,7 @@
     } else if (s.screen === 'image') { now = '사진'; sub = s.image.name || ''; }
     else if (s.screen === 'video') { now = '동영상'; sub = s.video.name || ''; }
     else if (s.screen === 'youtube') { now = '유튜브'; sub = s.yt.title || ''; }
+    else if (s.screen === 'powerpoint') { now = '🖥️ PowerPoint 원본'; sub = (s.ppt && s.ppt.file) || ''; }
     $('chipNow').textContent = label + (now !== label ? ' · ' + now : '');
     $('nowText').textContent = now;
     $('nowSub').textContent = sub;
@@ -362,6 +365,9 @@
     if (!id) return;
     const r = await api('/api/pptx/' + encodeURIComponent(id));
     deck = r.deck; deckId = deck.id; slideIndex = 0; selectedShape = null; deckDirty = false;
+    viewStep = 0;
+    $('stepMode').checked = deck.step_mode !== false;
+    $('slideAudioChk').checked = deck.slide_audio !== false;
     $('deckInfo').textContent = deck.slides.length + '장 · ' + (deck.name || '');
     $('deckSelect').value = deckId;
     renderRail(); renderSlideEditor();
@@ -399,7 +405,7 @@
     canvas.style.flex = 'none';
     if (deck.slides[slideIndex]) {
       window.renderSlide(canvas, deck.slides[slideIndex], deck,
-        { editable: true, selectedId: selectedShape });
+        { editable: true, selectedId: selectedShape, step: deck.step_mode === false ? undefined : viewStep });
     }
   }
   function renderSlideEditor() {
@@ -407,6 +413,13 @@
     const slide = deck.slides[slideIndex];
     $('slidePos').textContent = (slideIndex + 1) + ' / ' + deck.slides.length;
     $('slideBg').value = slide.bg || '#000000';
+    const total = (slide.steps || []).length;
+    if (deck.step_mode === false) viewStep = total;
+    viewStep = Math.max(0, Math.min(viewStep, total));
+    $('stepPos').textContent = viewStep + ' / ' + total;
+    $('stepHint').textContent = total ? '' : '이 슬라이드는 애니메이션이 없습니다.';
+    $('btnStepPrev').disabled = !(deck.step_mode !== false && viewStep > 0);
+    $('btnStepNext').disabled = !(deck.step_mode !== false && viewStep < total);
     fitCanvas();
     renderShapeTools();
   }
@@ -496,17 +509,18 @@
   $('btnDeckShow').addEventListener('click', async () => {
     if (!deck) { toast('먼저 PPT를 등록하세요.', 'err'); return; }
     if (deckDirty && !(await saveDeck(true))) return;
-    await doAction('slide.show', { deck_id: deck.id, index: slideIndex });
+    await doAction('slide.show', { deck_id: deck.id, index: slideIndex,
+      step: deck.step_mode === false ? 10 ** 6 : viewStep });
   });
   $('btnSlidePrev').addEventListener('click', () => navSlide(-1));
   $('btnSlideNext').addEventListener('click', () => navSlide(1));
   async function navSlide(d) {
     if (!deck) return;
     const ni = Math.max(0, Math.min(deck.slides.length - 1, slideIndex + d));
-    slideIndex = ni; selectedShape = null;
+    slideIndex = ni; selectedShape = null; viewStep = 0;
     renderRail(); renderSlideEditor();
     if (ST && ST.screen === 'slide') {
-      await doAction('slide.show', { deck_id: deck.id, index: ni });
+      await doAction('slide.show', { deck_id: deck.id, index: ni, step: 0 });
     }
   }
   function blankSlide() {
@@ -563,6 +577,31 @@
     if (item) { deck.slides[slideIndex].bg_image = item.url; markDirty(); toast('배경 사진을 넣었습니다.', 'ok'); }
     e.target.value = '';
   });
+  function setStep(n) {
+    const slide = deck && deck.slides[slideIndex];
+    if (!slide) return;
+    const total = (slide.steps || []).length;
+    viewStep = Math.max(0, Math.min(n, total));
+    renderSlideEditor();
+    if (ST && ST.screen === 'slide') {
+      doAction('slide.show', { deck_id: deck.id, index: slideIndex, step: viewStep });
+    }
+  }
+  $('btnStepPrev').addEventListener('click', () => setStep(viewStep - 1));
+  $('btnStepNext').addEventListener('click', () => setStep(viewStep + 1));
+  $('stepMode').addEventListener('change', (e) => {
+    if (!deck) return;
+    deck.step_mode = e.target.checked;
+    if (!deck.step_mode) viewStep = (deck.slides[slideIndex].steps || []).length;
+    else viewStep = 0;
+    markDirty();
+  });
+  $('slideAudioChk').addEventListener('change', (e) => {
+    if (!deck) return;
+    deck.slide_audio = e.target.checked;
+    markDirty();
+  });
+
   function applyShapeText() {
     const sh = selectedShapeObj();
     if (!sh || sh.type !== 'text') return;
@@ -595,6 +634,46 @@
     slide.shapes = slide.shapes.filter((s) => s.id !== selectedShape);
     selectedShape = null; markDirty();
   });
+
+  // ------------------------------------------------------------ PowerPoint 원본
+  async function loadPpStatus() {
+    try {
+      PP = await api('/api/powerpoint/status');
+    } catch (e) {
+      PP = { available: false, message: 'PowerPoint 상태를 확인할 수 없습니다.', monitors: [] };
+    }
+    const sel = $('ppMonitor');
+    const cur = sel.value;
+    sel.innerHTML = '';
+    (PP.monitors || []).forEach((m) => {
+      const o = document.createElement('option');
+      o.value = m.index;
+      o.textContent = m.index + '번' + (m.primary ? ' (주 화면)' : '') +
+        ' · ' + m.width + '×' + m.height;
+      sel.appendChild(o);
+    });
+    if (cur) sel.value = cur;
+    $('btnPpOpen').disabled = !PP.available;
+    $('btnPpPrev').disabled = !PP.available;
+    $('btnPpNext').disabled = !PP.available;
+    $('btnPpBlack').disabled = !PP.available;
+    $('btnPpEnd').disabled = !PP.available;
+    $('ppStatus').textContent = PP.message || (PP.available ? '사용 가능' : '사용할 수 없음');
+    $('btnPpOpen').title = PP.available ? 'PowerPoint 원본 슬라이드쇼를 엽니다' : (PP.message || '');
+  }
+  loadPpStatus();
+  async function ppOpen() {
+    if (!deck) { toast('먼저 PPT를 등록하세요.', 'err'); return; }
+    const res = await doAction('powerpoint.open', { deck_id: deck.id, monitor: Number($('ppMonitor').value) });
+    if (res.ppt && res.ppt.ok) toast('PowerPoint 원본 슬라이드쇼를 열었습니다. (애니메이션·소리 그대로)', 'ok');
+    else toast('PowerPoint 열기 실패: ' + ((res.ppt && res.ppt.error) || '원인을 확인해 주세요.'), 'err');
+    await loadPpStatus();
+  }
+  $('btnPpOpen').addEventListener('click', ppOpen);
+  $('btnPpPrev').addEventListener('click', () => doAction('powerpoint.prev'));
+  $('btnPpNext').addEventListener('click', () => doAction('powerpoint.next'));
+  $('btnPpBlack').addEventListener('click', () => doAction('powerpoint.black'));
+  $('btnPpEnd').addEventListener('click', () => doAction('powerpoint.end'));
 
   // ------------------------------------------------------------ 업로드
   async function uploadOne(kind, file) {
@@ -934,18 +1013,26 @@
   $('btnOpenRemote').addEventListener('click', () => window.open('/remote', 'DeoksinRemote', 'width=430,height=900'));
 
   // ------------------------------------------------------------ 마스터
-  $('mBlack').addEventListener('click', () => doAction('black.toggle'));
+  $('mBlack').addEventListener('click', () => {
+    if (ST && ST.ppt && ST.ppt.active) return doAction('powerpoint.black');
+    return doAction('black.toggle');
+  });
   $('mClear').addEventListener('click', () => doAction('text.clear'));
   $('mStandby').addEventListener('click', () => doAction('standby.show'));
   $('mPrev').addEventListener('click', () => nav('prev'));
   $('mNext').addEventListener('click', () => nav('next'));
   async function nav(dir) {
+    if (ST && ST.ppt && ST.ppt.active) {
+      return doAction(dir === 'next' ? 'powerpoint.next' : 'powerpoint.prev');
+    }
     const act = dir === 'next' ? 'text.next' : 'text.prev';
     if (curTab === 'ppt' && deck) {
-      const d = dir === 'next' ? 1 : -1;
-      const ni = Math.max(0, Math.min(deck.slides.length - 1, (ST && ST.screen === 'slide' ? ST.slide.index : slideIndex) + d));
-      slideIndex = ni; renderRail(); renderSlideEditor();
-      await doAction('slide.show', { deck_id: deck.id, index: ni });
+      await doAction(dir === 'next' ? 'slide.next' : 'slide.prev');
+      if (ST && ST.screen === 'slide' && ST.slide.deck_id === deck.id) {
+        slideIndex = ST.slide.index;
+        viewStep = ST.slide.step;
+        renderRail(); renderSlideEditor();
+      }
       return;
     }
     await doAction(act);

@@ -18,7 +18,7 @@
   function label(s) {
     if (s.black) return '⬛ 블랙';
     const map = { standby: '대기화면', text: '자막', slide: 'PPT', image: '사진', video: '동영상',
-                  youtube: '유튜브', blank: '배경만' };
+                  youtube: '유튜브', blank: '배경만', powerpoint: 'PowerPoint 원본' };
     return map[s.screen] || s.screen;
   }
 
@@ -37,6 +37,7 @@
     } else if (s.screen === 'video') { now = '동영상'; sub = s.video.name || ''; }
     else if (s.screen === 'youtube') { now = '유튜브'; sub = s.yt.title || ''; }
     else if (s.screen === 'image') sub = s.image.name || '';
+    else if (s.screen === 'powerpoint') sub = (s.ppt && s.ppt.file) || 'PowerPoint에서 재생 중';
     else if (s.screen === 'standby') sub = (s.standby && s.standby.sub) || '';
     $('nowText').textContent = now;
     $('nowSub').textContent = sub;
@@ -47,6 +48,8 @@
       $('aVol').value = Math.round((s.audio.volume == null ? 0.8 : s.audio.volume) * 100);
       $('aVolV').textContent = $('aVol').value;
     }
+    const pptOn = !!(s.ppt && s.ppt.active);
+    $('btnPptEnd').style.display = pptOn ? '' : 'none';
     $('vToggle').textContent = s.video.playing ? '⏸' : '▶';
     $('vName').textContent = s.video.name || '동영상 없음';
     const dot = $('connDot');
@@ -85,12 +88,20 @@
   }
 
   $('btnNext').addEventListener('click', () => {
-    if (ST && ST.screen === 'slide') act('slide.next'); else act('text.next');
+    if (ST && ST.ppt && ST.ppt.active) act('powerpoint.next');
+    else if (ST && ST.screen === 'slide') act('slide.next');
+    else act('text.next');
   });
   $('btnPrev').addEventListener('click', () => {
-    if (ST && ST.screen === 'slide') act('slide.prev'); else act('text.prev');
+    if (ST && ST.ppt && ST.ppt.active) act('powerpoint.prev');
+    else if (ST && ST.screen === 'slide') act('slide.prev');
+    else act('text.prev');
   });
-  $('btnBlack').addEventListener('click', () => act('black.toggle'));
+  $('btnBlack').addEventListener('click', () => {
+    if (ST && ST.ppt && ST.ppt.active) act('powerpoint.black');
+    else act('black.toggle');
+  });
+  $('btnPptEnd').addEventListener('click', () => act('powerpoint.end'));
   $('btnClear').addEventListener('click', () => act('text.clear'));
   $('btnStandby').addEventListener('click', () => act('standby.show'));
   $('aToggle').addEventListener('click', () => act('audio.toggle'));

@@ -158,6 +158,11 @@
         <button class="btn" id="btnDeckExport">⬇ .pptx 내보내기</button>
         <button class="btn primary" id="btnDeckShow">▶ 송출</button>
       </div>
+      <div class="pptbar" style="margin-top:6px">
+        <label class="switch small"><input type="checkbox" id="stepMode" checked> 한 컷씩 등장 (클릭할 때마다 다음 줄)</label>
+        <label class="switch small"><input type="checkbox" id="slideAudioChk" checked> 슬라이드 소리 재생</label>
+        <span class="small muted" id="stepHint"></span>
+      </div>
       <div class="pptgrid">
         <div class="sliderail" id="slideRail"></div>
         <div class="canvaswrap">
@@ -166,6 +171,11 @@
             <button class="btn" id="btnSlidePrev">◀</button>
             <span class="small muted" id="slidePos">- / -</span>
             <button class="btn" id="btnSlideNext">▶</button>
+            <span class="stepnav">
+              컷 <button class="btn small" id="btnStepPrev">◀</button>
+              <span class="small" id="stepPos">0 / 0</span>
+              <button class="btn small" id="btnStepNext">▶</button>
+            </span>
             <span class="spacer"></span>
             <button class="btn" id="btnSlideAdd">＋ 슬라이드</button>
             <button class="btn" id="btnSlideDup">복제</button>
@@ -204,6 +214,24 @@
             <h3></h3>
             <button class="btn small danger" id="btnShapeDel">이 글자 상자 삭제</button>
           </div>
+        </div>
+      </div>
+      <div class="pptpower card">
+        <div class="pprow">
+          <b>🖥️ PowerPoint 원본으로 송출</b>
+          <span class="small muted" id="ppStatus">확인 중...</span>
+          <span class="spacer"></span>
+          <label class="small muted">모니터
+            <select id="ppMonitor"><option value="1">1번</option></select>
+          </label>
+          <button class="btn small" id="btnPpOpen">PowerPoint로 열기</button>
+          <button class="btn small" id="btnPpPrev">◀ 이전</button>
+          <button class="btn small" id="btnPpNext">▶ 다음</button>
+          <button class="btn small" id="btnPpBlack">⬛ 블랙</button>
+          <button class="btn small danger" id="btnPpEnd">■ 종료</button>
+        </div>
+        <div class="small muted" style="margin-top:6px">
+          PowerPoint가 설치된 PC에서만 됩니다. 원본 애니메이션·효과음·내장 오디오가 그대로 나갑니다.
         </div>
       </div>
     </div>

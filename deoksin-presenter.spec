@@ -16,7 +16,17 @@ for pkg in ("pptx", "yt_dlp", "qrcode", "PIL", "flask", "jinja2", "werkzeug",
     except Exception:
         pass
 
-hiddenimports += ["presenter", "presenter.store", "presenter.pptx_model", "presenter.youtube"]
+hiddenimports += ["presenter", "presenter.store", "presenter.pptx_model",
+                  "presenter.youtube", "presenter.powerpoint"]
+
+for pkg in ("win32com", "win32com.client", "pythoncom", "pywintypes", "win32api"):
+    try:
+        d, b, h = collect_all(pkg)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception:
+        pass
 
 a = Analysis(
     ["app.py"],

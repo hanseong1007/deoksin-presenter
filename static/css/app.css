@@ -406,3 +406,13 @@ body.tab-ppt .preview{display:none}
 body.tab-ppt .nowcard,body.tab-ppt .quick{display:none}
 body.tab-ppt .master{margin-top:4px}
 body.tab-ppt .canvasbox{background:#05070d}
+
+/* PPT 컷 진행 · PowerPoint 원본 모드 */
+.stepnav{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.05);
+  border:1px solid var(--line);border-radius:9px;padding:3px 8px;margin-left:6px}
+.stepnav .btn{padding:5px 8px;border-radius:7px}
+.pptpower{margin-top:8px;padding:10px 12px}
+.pprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pprow select{background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.pptpower .btn{padding:6px 10px;font-size:12px}
+.pptpower.off{opacity:.65}

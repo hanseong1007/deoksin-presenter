@@ -82,10 +82,12 @@ def main():
         check("자막 송출", on and "환영" in txt, txt.replace("\n", " / "))
 
         # 다음 = 다음 장(청크)
-        st0 = state()["text"]["chunk"]
+        st0 = state()["text"]
+        key0 = (st0["item_id"], st0["chunk"])
         page.click("#mNext")
-        _, lat = wait_state(lambda s: s["text"]["chunk"] != st0, 4)
-        check("자막 다음 장", True, f"지연 {lat*1000:.0f}ms")
+        s1, lat = wait_state(lambda s: (s["text"]["item_id"], s["text"]["chunk"]) != key0, 4)
+        check("자막 다음", (s1["text"]["item_id"], s1["text"]["chunk"]) != key0,
+              f"지연 {lat*1000:.0f}ms")
 
         page.click("#mPrev")
         page.wait_for_timeout(300)
@@ -138,11 +140,33 @@ def main():
         check("PPT 송출", son and "예배" in stxt.replace(" ", ""), f"{stxt[:40]} box={box}")
         check("PPT 16:9 크기", abs(box[0] / box[1] - 16 / 9) < 0.03, box)
 
-        # 슬라이드 2장으로
-        page.click("#btnSlideNext")
+        # 한 컷씩 등장 (2번 슬라이드: 예배 순서)
+        post_action("slide.show", deck_id=deck_id, index=1, step=0)
+        out.wait_for_timeout(600)
+        vis0 = out.evaluate("""() => Array.from(document.querySelectorAll('#slideBox .shape.text'))
+            .map(sh => Array.from(sh.children).filter(d => d.style.visibility !== 'hidden').length)""")
+        page.click("#mNext")
+        s_step, _ = wait_state(lambda s: s["screen"] == "slide" and s["slide"]["step"] == 1, 4)
+        out.wait_for_timeout(400)
+        vis1 = out.evaluate("""() => Array.from(document.querySelectorAll('#slideBox .shape.text'))
+            .map(sh => Array.from(sh.children).filter(d => d.style.visibility !== 'hidden').length)""")
+        check("PPT 한 컷씩 등장", vis0 and vis1 and sum(vis1) == sum(vis0) + 1,
+              f"{vis0} → {vis1}")
+
+        # 편집 화면 컷 미리보기
+        page.click("#slideRail .thumb >> nth=1")
+        page.wait_for_timeout(400)
+        pos0 = page.inner_text("#stepPos")
+        page.click("#btnStepNext")
+        page.wait_for_timeout(300)
+        pos1 = page.inner_text("#stepPos")
+        check("PPT 편집 화면 컷 미리보기", pos0 != pos1, f"{pos0} → {pos1}")
+
+        # 슬라이드 3장(성경봉독)으로
+        post_action("slide.show", deck_id=deck_id, index=3, step=0)
         out.wait_for_timeout(600)
         stxt2 = out.evaluate("() => document.getElementById('slideBox').innerText")
-        check("PPT 다음 슬라이드", "예배 순서" in stxt2 or "예배로의 초대" in stxt2, stxt2[:60])
+        check("PPT 슬라이드 이동", "성경 봉독" in stxt2 or "요한복음" in stxt2, stxt2[:60])
 
         # 편집: 제목 글자 고치기
         page.click("#slideRail .thumb >> nth=0")
@@ -174,6 +198,32 @@ def main():
         except Exception as e:
             text_ok = False
         check("PPTX 내보내기(.pptx 열림)", ok_size and text_ok, f"{len(exp.content)} bytes")
+
+        # 슬라이드 내장 소리
+        with open(SAMPLES.parent / "tests" / "fixtures" / "audio_slide.pptx", "rb") as f:
+            r = requests.post(BASE + "/api/pptx/upload",
+                              files={"file": ("소리있는예배.pptx", f)}, timeout=120).json()
+        if r.get("ok"):
+            aid = r["deck"]["id"]
+            post_action("slide.show", deck_id=aid, index=2, step=0)
+            out.wait_for_timeout(1500)
+            sa = out.evaluate("() => ({paused: document.getElementById('slideAudio').paused, t: document.getElementById('slideAudio').currentTime, src: document.getElementById('slideAudio').getAttribute('src')})")
+            check("PPT 슬라이드 소리 자동 재생", (not sa["paused"]) and sa["t"] > 0.2 and "/pptx/media/" in (sa["src"] or ""), sa)
+        else:
+            check("PPT 슬라이드 소리 자동 재생", False, r.get("error"))
+
+        # PowerPoint 원본 모드 상태
+        pp = requests.get(BASE + "/api/powerpoint/status", timeout=30).json()
+        check("PowerPoint 원본 모드 상태 확인", "available" in pp and "message" in pp,
+              f"available={pp.get('available')} · {pp.get('message', '')[:60]}")
+        ui_msg = page.inner_text("#ppStatus")
+        check("PowerPoint 버튼 안내 표시", bool(ui_msg.strip()), ui_msg[:60])
+        r = post_action("powerpoint.open", deck_id=deck_id, monitor=1)
+        if pp.get("available"):
+            check("PowerPoint 원본 열기", True, r.get("ppt"))
+        else:
+            check("PowerPoint 미설치 안내", (r.get("ppt") or {}).get("ok") is False,
+                  (r.get("ppt") or {}).get("error"))
 
         # ---------------------------------------------------------- 4 사진
         img = SAMPLES / "bg_photo.png"

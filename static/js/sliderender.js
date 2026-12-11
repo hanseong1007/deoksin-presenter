@@ -68,6 +68,33 @@
     return box;
   }
 
+  function revealMap(slide) {
+    const map = new Map();
+    ((slide && slide.steps) || []).forEach(function (group, gi) {
+      (group || []).forEach(function (it) {
+        if (!it || !it.sid) return;
+        if (it.from === undefined || it.from === null) {
+          map.set(it.sid + '#*', gi);
+        } else {
+          const to = (it.to === undefined || it.to === null) ? it.from : it.to;
+          for (let p = it.from; p <= to; p++) map.set(it.sid + '#' + p, gi);
+        }
+      });
+    });
+    return map;
+  }
+
+  function applyStep(node, sh, map, step) {
+    const g = map.get(sh.id + '#*');
+    if (g !== undefined && g >= step) node.style.visibility = 'hidden';
+    if (sh.type === 'text') {
+      Array.from(node.children).forEach(function (ln, i) {
+        const gi = map.get(sh.id + '#' + i);
+        if (gi !== undefined && gi >= step) ln.style.visibility = 'hidden';
+      });
+    }
+  }
+
   function render(container, slide, deck, opts) {
     opts = opts || {};
     container._slide = slide; container._deck = deck; container._opts = opts;
@@ -93,10 +120,13 @@
       b.src = slide.bg_image;
       container.appendChild(b);
     }
+    const map = revealMap(slide);
+    const step = (opts.step === undefined || opts.step === null) ? 1e9 : opts.step;
     ((slide && slide.shapes) || []).forEach(function (sh) {
       const node = shapeNode(sh);
       if (opts.selectedId && sh.id === opts.selectedId) node.classList.add('selected');
       if (opts.editable) node.setAttribute('data-editable', '1');
+      applyStep(node, sh, map, step);
       container.appendChild(node);
     });
     if (!(slide && slide.shapes && slide.shapes.length)) {
