@@ -455,8 +455,8 @@ body.tab-ppt .canvasbox{background:#05070d}
 #scoreModal .smline.v .vgrip{position:absolute;left:-11px;top:0;bottom:0;width:22px;pointer-events:auto;cursor:ew-resize;touch-action:none}
 #scoreModal .smline.v .vgrip::after{content:'';position:absolute;top:0;left:9px;width:5px;height:20px;border-radius:3px;background:#5b9bff;box-shadow:0 0 0 2px #0b1322}
 #scoreModal .smline.v .kill{right:auto;left:-12px;top:-12px;background:#5b9bff;color:#06122b}
-#scoreModal .smline.top{border-top-color:#f0b53c}
-#scoreModal .smline.top .grip::after{background:#f0b53c}
+#scoreModal .smline.topcut{border-top-color:#f0b53c}
+#scoreModal .smline.topcut .grip::after{background:#f0b53c}
 #scoreModal .smline .n{position:absolute;left:6px;top:2px;font-size:10px;font-weight:800;color:#f0b53c;background:rgba(6,12,25,.75);border-radius:5px;padding:0 4px;white-space:nowrap}
 #scoreModal .smline4{display:flex;flex-direction:column;gap:3px;margin-top:6px}
 #scoreModal .smline4 .switch{margin:2px 0}

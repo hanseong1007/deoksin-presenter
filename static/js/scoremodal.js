@@ -105,7 +105,7 @@
 
   function drawLines(wrap, p) {
     var top = document.createElement('div');
-    top.className = 'smline top';
+    top.className = 'smline topcut';
     top.style.top = (C.topCutOf(p) * 100) + '%';
     top.innerHTML = '<span class="grip"></span><span class="n">위 자르기</span>';
     bindY(top.querySelector('.grip'), wrap, p, null);
