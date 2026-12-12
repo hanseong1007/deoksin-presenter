@@ -279,6 +279,70 @@ def main():
             except Exception as exc:
                 check("악보 PPTX 내보내기", False, exc)
         page.screenshot(path=str(SHOTS / "11_score_deck_in_ppt.png"))
+
+        # ------------------------------------------------- 3-2 마디 분할 · 1절 가사 · 크기 조절
+        score2 = Path("/workspace/work/score-test2/score3.png")
+        if score2.exists():
+            if page.locator("#scoreModal.open").count() == 0:
+                page.click("#btnScorePpt")
+                page.wait_for_timeout(500)
+            page.click("#smClear")
+            page.wait_for_timeout(400)
+            page.set_input_files("#smFiles", [str(score2)])
+            page.wait_for_function(
+                "() => window.ScoreModal.state().pages.length === 1 && document.getElementById('smMake').textContent.indexOf('0장') < 0",
+                timeout=90000)
+            page.wait_for_timeout(500)
+            info = page.evaluate("""() => {
+              const S = window.ScoreModal.state(), p = S.pages[0];
+              return {segs: p.segs.length, lyr: p.segs.map(s => s.lyrics.length),
+                      bars: ScoreCore.barXs(p).length, cuts: p.linesV.length,
+                      trim: p.headTrim ? +(p.headTrim / p._an.ah).toFixed(3) : null,
+                      slides: S.slides.length, skew: p.skew};
+            }""")
+            check("악보 마디선 자동 감지", info["bars"] >= 3, info)
+            check("한 줄을 2마디씩 자름", info["cuts"] == 1, info["cuts"])
+            check("가사 줄(1·2절) 자동 분리", all(l == 2 for l in info["lyr"]), info["lyr"])
+            check("상단 제목 영역 제외", info["trim"] is not None and info["trim"] > 0.16, info["trim"])
+            page.screenshot(path=str(SHOTS / "13_score_split.png"))
+
+            page.click("#smVerse button[data-v='1']")
+            page.wait_for_timeout(700)
+            page.eval_on_selector("#smLyrScale", "el => { el.value=160; el.dispatchEvent(new Event('input',{bubbles:true})); }")
+            page.check("#smLyrBold")
+            page.wait_for_timeout(800)
+            v1 = page.evaluate("""() => { const S = window.ScoreModal.state();
+              return {verse: S.slides[0].verse, ly: !!S.slides[0].items[0].ly, n: S.slides.length,
+                      scale: document.getElementById('smLyrVal').textContent}; }""")
+            check("1절만 나오게", v1["verse"] == 1 and v1["ly"], v1)
+            check("가사 크기 160%", v1["scale"].startswith("160"), v1["scale"])
+            page.screenshot(path=str(SHOTS / "14_score_verse1.png"))
+
+            page.eval_on_selector("#smZoomW", "el => { el.value=120; el.dispatchEvent(new Event('input',{bubbles:true})); }")
+            page.eval_on_selector("#smOffY", "el => { el.value=-8; el.dispatchEvent(new Event('input',{bubbles:true})); }")
+            page.wait_for_timeout(700)
+            z = page.evaluate("() => { const S = window.ScoreModal.state(); return [S.zoomW, S.offY, S.lyricScale]; }")
+            check("악보 크기·위치 조절", z == [120, -8, 160], z)
+            page.screenshot(path=str(SHOTS / "15_score_zoom.png"))
+
+            n_before = page.evaluate("() => window.ScoreModal.state().slides.length")
+            page.click("#smVerse button[data-v='seq']")
+            page.wait_for_timeout(800)
+            n_seq = page.evaluate("() => window.ScoreModal.state().slides.length")
+            check("1절→2절 순서 슬라이드", n_seq == 2 * n_before, f"{n_before}→{n_seq}")
+            page.click("#smVerse button[data-v='1']")
+            page.wait_for_timeout(500)
+
+            page.click("#smMake")
+            page.wait_for_timeout(9000)
+            decks2 = requests.get(BASE + "/api/pptx").json()["decks"]
+            new2 = [d for d in decks2 if d["id"] not in before]
+            check("1절 악보 덱 등록", len(new2) >= 1 and new2[0]["slides"] >= 4, new2)
+            if new2:
+                sd = requests.get(BASE + f"/api/pptx/{new2[0]['id']}", timeout=20).json()["deck"]
+                pics = [sh for sl in sd["slides"] for sh in sl["shapes"] if sh.get("type") == "image"]
+                check("1절 악보 덱 = 그림 1장씩", len(pics) == len(sd["slides"]),
+                      f"{len(sd['slides'])}장 · 그림 {len(pics)}")
         page.click("#btnScorePpt")
         page.wait_for_timeout(300)
         page.click("#smClose")

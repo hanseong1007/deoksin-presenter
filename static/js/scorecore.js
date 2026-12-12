@@ -1,7 +1,7 @@
 /* 악보 → 16:9 예배 슬라이드 (공통 엔진)
    ─ 악보 사진·PDF를 올리면 오선 사이 흰 여백을 찾아 단(段)별로 나누고,
-   ─ 흰 종이를 투명하게 걷어낸 악보를 은은한 예배 배경 위에 얹어
-   ─ 위쪽에 ♪ 곡 제목을 단 16:9 슬라이드를 만든다.
+   ─ 단을 다시 마디(세로)로 나눠 조각내고, 가사는 절(節)별로 따로 떼어
+   ─ 크게 키운 뒤, 은은한 예배 배경 위에 얹어 16:9 슬라이드를 만든다.
    좌표는 모두 0~1 비율로 다뤄 화면 크기와 상관없이 같은 결과가 나온다. */
 (function (global) {
   'use strict';
@@ -27,7 +27,6 @@
 
   function $(s, r) { return (r || document).querySelector(s); }
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
-  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function canvas(w, h) { var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; }
   function ctx2d(c) { return c.getContext('2d', { willReadFrequently: true }); }
   function status(msg) { if (S.onStatus) S.onStatus(msg); }
@@ -41,9 +40,7 @@
     return preloadBg();
   }
 
-  function bgUrl(name) {
-    return S.assetBase + name;
-  }
+  function bgUrl(name) { return S.assetBase + name; }
 
   function preloadBg() {
     var list = Object.keys(THEMES).map(function (k) { return THEMES[k].bg; }).filter(Boolean);
@@ -98,7 +95,63 @@
       }
     }
     out.forEach(function (p) { prepare(p); });
+    for (var k = 0; k < out.length; k++) { status('사진 기울기 확인 중…'); await deskew(out[k]); }
     return out;
+  }
+
+  /* ── 사진이 살짝 기울었으면 바로 세운다 (오선이 한 줄로 이어져야 잘 찾는다) ── */
+  function estimateSkew(img) {
+    var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    var w = Math.min(480, iw), h = Math.max(1, Math.round(ih * w / iw));
+    if (h < 40) return 0;
+    var cv = canvas(w, h), cx = ctx2d(cv);
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h);
+    cx.drawImage(img, 0, 0, w, h);
+    var d = cx.getImageData(0, 0, w, h).data, n = w * h, i;
+    var hist = new Uint32Array(256), L = new Uint8Array(n);
+    for (i = 0; i < n; i++) {
+      var l = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0;
+      L[i] = l; hist[l]++;
+    }
+    var thr = clamp(otsu(hist, n), 80, 210);
+    var mask = new Uint8Array(n);
+    for (i = 0; i < n; i++) mask[i] = L[i] < thr ? 1 : 0;
+    var maxShift = Math.ceil(w * Math.tan(4 * Math.PI / 180)) + 2;
+    var best = 0, bestScore = -1;
+    for (var a = -4; a <= 4.0001; a += 0.5) {
+      var t = Math.tan(a * Math.PI / 180);
+      var rows = new Int32Array(h + maxShift * 2);
+      for (var y = 0; y < h; y++) {
+        var base = y * w;
+        for (var x = 0; x < w; x++) if (mask[base + x]) rows[y - Math.round(x * t) + maxShift]++;
+      }
+      var sc = 0;
+      for (var r = 1; r < rows.length; r++) { var dif = rows[r] - rows[r - 1]; sc += dif * dif; }
+      if (sc > bestScore) { bestScore = sc; best = a; }
+    }
+    return best;
+  }
+
+  async function deskew(p) {
+    var img = p.img;
+    if (!img || !img.naturalWidth) return p;
+    var a = estimateSkew(img);
+    p.skew = a;
+    if (Math.abs(a) < 0.35) return p;
+    var iw = img.naturalWidth, ih = img.naturalHeight;
+    var rad = Math.abs(a) * Math.PI / 180;
+    var w = Math.ceil(iw * Math.cos(rad) + ih * Math.sin(rad));
+    var h = Math.ceil(iw * Math.sin(rad) + ih * Math.cos(rad));
+    var cv = canvas(w, h), cx = ctx2d(cv);
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h);
+    cx.translate(w / 2, h / 2);
+    cx.rotate(-a * Math.PI / 180);
+    cx.drawImage(img, -iw / 2, -ih / 2);
+    p.src = cv.toDataURL('image/jpeg', 0.93);
+    p.img = await loadImage(p.src);
+    p.w = w; p.h = h;
+    prepare(p);
+    return p;
   }
 
   async function loadPdf(file, onProgress) {
@@ -124,9 +177,14 @@
   /* 이미지 객체를 page 구조에 맞춘다 (PDF는 캔버스라 Image로 다시 만든다) */
   function prepare(p) {
     p.lines = null;
+    p.linesV = [];
+    p.topCut = null;
+    p.verseOfs = 0;
     p._mask = null;
     p._tint = null;
+    p._bars = null;
     p.segs = [];
+    p.headTrim = null;
     p.X0 = 0; p.X1 = 1;
     if (!p.img || !(p.img instanceof HTMLImageElement) || !p.img.naturalWidth) {
       p.img = new Image();
@@ -203,7 +261,11 @@
       for (x = 0; x < aw; x++) if (luma[y * aw + x] < thr) grid[rowOff + ((x / CELL) | 0)]++;
     }
 
-    var an = { aw: aw, ah: ah, thr: thr, rowInk: rowInk, rowRun: rowRun, sm: sm, grid: grid, gw: gw, gh: gh, blank: Math.max(2, Math.round(ah * BLANK)) };
+    var an = {
+      aw: aw, ah: ah, thr: thr, rowInk: rowInk, rowRun: rowRun, sm: sm,
+      grid: grid, gw: gw, gh: gh, luma: luma,
+      blank: Math.max(2, Math.round(ah * BLANK))
+    };
     p._an = an;
     p.aut = detectLines(p);
     if (!p.lines) p.lines = p.aut.slice();
@@ -284,7 +346,20 @@
     return out;
   }
 
-  /* 오선 묶음 → 한 단(段)의 위·아래. 오선 위 꼬리(기둥)와 아래 가사까지 한 단에 담는다. */
+  /* 오선 위로 이어진 잉크(음표 기둥·빔)의 꼭대기 */
+  function inkTopNear(an, y) {
+    var limit = Math.max(0, y - an.ah * 0.10);
+    var y2 = Math.max(0, Math.floor(y)), gap = 0;
+    while (y2 > limit) {
+      if (an.sm[y2 - 1] > BLANK) { y2--; gap = 0; }
+      else { gap++; y2--; if (gap >= 3) break; }
+    }
+    return Math.max(0, y2 + gap);
+  }
+
+  /* 오선 묶음 → 한 단(段)의 위·아래.
+     위: 음표 기둥 끝과 코드 기호까지 담되, 인쇄된 곡 제목·작곡자 줄은 뺀다.
+     아래: 그 단의 가사 줄까지. */
   function systemsFromStaves(an, staves, bands) {
     if (staves.length < 1) return null;
     var groups = [];
@@ -293,29 +368,14 @@
       if (prev && (st.y0 - prev.y1) < Math.max(prev.sp * 2.6, an.ah * 0.012)) groups[groups.length - 1].push(st);
       else groups.push([st]);
     });
-    /* 오선 꼭대기를 감싸는 잉크 덩어리의 시작 = 음표 기둥 끝 */
-    function bandStartAt(y) {
-      for (var i = 0; i < bands.length; i++) if (bands[i][1] >= y && bands[i][0] <= y) return bands[i][0];
-      return y;
-    }
-    /* 오선 위로 몇 줄만 띄어도 끊긴다 — 인쇄된 곡 제목·작곡자 줄은 빼고 기둥 끝까지만 */
-    function inkTopNear(y) {
-      var limit = Math.max(0, y - an.ah * 0.10);
-      var y2 = Math.max(0, Math.floor(y)), gap = 0;
-      while (y2 > limit) {
-        if (an.sm[y2 - 1] > BLANK) { y2--; gap = 0; }
-        else { gap++; y2--; if (gap >= 4) break; }
-      }
-      return Math.max(0, y2 + gap);
-    }
-    var tops = groups.map(function (g, i) {
-      var bs = bandStartAt(g[0].y0);
-      var near = inkTopNear(g[0].y0);
-      /* 첫 단 위에 인쇄된 곡 제목·작곡자 줄이 붙어 있으면 그 줄은 빼고 기둥 끝까지만 */
-      if (i === 0 && (g[0].y0 - bs) > g[0].sp * 3.5) near = Math.max(near, g[0].y0 - g[0].sp * 2.8);
-      return Math.max(near, bs + 1);
+    /* 첫 오선 기준 꼭대기: 기둥 끝(연속 잉크)과 '코드 기호 자리'(2.4칸 위) 중 더 위쪽 */
+    var tops = groups.map(function (g) {
+      var st = g[0];
+      var near = inkTopNear(an, st.y0);
+      var chord = Math.round(st.y0) - Math.max(2, Math.round(st.sp * 2.4));
+      return Math.max(0, Math.min(near, chord));
     });
-    var systems = [], i;
+    var systems = [], i, prevEnd = 0;
     for (i = 0; i < groups.length; i++) {
       var g = groups[i];
       var end = g[g.length - 1].y1;
@@ -324,7 +384,9 @@
       bands.forEach(function (b) {
         if (b[0] > end + 1 && b[1] < nextTop - 1 && (b[0] - end) < room * 0.72) end = Math.max(end, b[1]);
       });
-      systems.push({ y0: tops[i], y1: end });
+      var top = i === 0 ? tops[0] : Math.max(prevEnd + 1, inkTopNear(an, g[0].y0));
+      systems.push({ y0: top, y1: end });
+      prevEnd = end;
     }
     return systems;
   }
@@ -334,20 +396,22 @@
     var an = p._an, ah = an.ah;
     var bands = findBands(an);
     p.bands = bands;
+    p.systems = null;
+    p.staves = [];
     if (!bands.length) return [];
 
     /* 1) 오선이 보이면: 오선 단위로 나누고, 오선 사이 빈 곳에 선을 놓는다 */
     var staves = findStaves(an);
     p.staves = staves;
-    if (staves.length >= 2) {
+    if (staves.length >= 1) {
       var systems = systemsFromStaves(an, staves, bands);
       p.systems = systems;
+      if (systems && systems.length) p.headTrim = systems[0].y0;
       var lines = [];
-      for (var k = 1; k < systems.length; k++) {
-        var cut = (systems[k - 1].y1 + systems[k].y0) / 2;
-        lines.push(Math.round(cut) / ah);
+      for (var k = 1; systems && k < systems.length; k++) {
+        lines.push(Math.round((systems[k - 1].y1 + systems[k].y0) / 2) / ah);
       }
-      if (lines.length) { p.method = 'staff'; return lines; }
+      if (lines.length || (systems && systems.length === 1)) { p.method = 'staff'; return lines; }
     }
 
     /* 2) 오선이 없으면: 덩어리 사이 간격이 유난히 큰 곳을 경계로 */
@@ -363,6 +427,60 @@
     return out;
   }
 
+  /* ── 가사 줄 찾기 (오선 아래쪽) ──────────────────────────── */
+  function lyricBands(an, y0px, y1px, sp) {
+    var ah = an.ah, aw = an.aw, sm = an.sm, luma = an.luma, thr = an.thr;
+    var out = [];
+    var y0 = Math.max(1, Math.ceil(y0px)), y1 = Math.min(ah - 2, Math.floor(y1px));
+    if (y1 - y0 < Math.max(2, sp * 0.5)) return out;
+    var mergeGap = Math.max(2, Math.round(sp * 0.5));
+    var minH = Math.max(2, Math.round(sp * 0.55));
+    var bands = [], start = -1, last = -1, gap = 0, y;
+    for (y = y0; y <= y1; y++) {
+      if (sm[y] > BLANK) { if (start < 0) start = y; last = y; gap = 0; }
+      else if (start >= 0) {
+        gap++;
+        if (gap > mergeGap) { bands.push([start, last]); start = -1; }
+      }
+    }
+    if (start >= 0) bands.push([start, last]);
+    bands.forEach(function (b) {
+      if (b[1] - b[0] + 1 < minH) return;
+      /* 가로로 넓게 퍼진 글줄만 (점·얼룩 제외) */
+      var minx = aw, maxx = -1, ink = 0;
+      for (var yy = b[0]; yy <= b[1]; yy++) {
+        for (var xx = 0; xx < aw; xx++) {
+          if (luma[yy * aw + xx] < thr) { if (xx < minx) minx = xx; if (xx > maxx) maxx = xx; ink++; }
+        }
+      }
+      if (maxx < 0) return;
+      var wide = (maxx - minx) / aw, dens = ink / ((b[1] - b[0] + 1) * aw);
+      if (wide < 0.16 || dens < 0.012) return;
+      var pad = Math.max(1, Math.round(sp * 0.10));
+      out.push({ y0: Math.max(0, (b[0] - pad) / ah), y1: Math.min(1, (b[1] + pad) / ah) });
+    });
+    return out;
+  }
+
+  /* 단마다 [악보 띠]와 [가사 줄들]로 나눈다 */
+  function enrichSeg(p, s) {
+    var an = p._an, ah = an.ah;
+    s.staff = false;
+    s.sy1 = s.y1;
+    s.lyrics = [];
+    var staves = (p.staves || []).filter(function (st) {
+      return st.y0 >= s.y0 * ah - 3 && st.y1 <= s.y1 * ah + 3;
+    });
+    if (!staves.length) return;
+    s.staff = true;
+    var last = staves[staves.length - 1];
+    var sp = last.sp || (staves[0].sp) || ah * 0.012;
+    var bot = last.y1 + sp * 0.32;
+    s.sy1 = Math.min(s.y1, bot / ah);
+    if (s.y1 * ah - bot > sp * 0.45) s.lyrics = lyricBands(an, bot, s.y1 * ah, sp);
+    s.sp = sp / ah;
+  }
+
   /* 분할선 → 단 목록 (좌우 여백은 페이지 공통으로 맞춘다) */
   function computeSegs(p) {
     var an = p._an; if (!an) return [];
@@ -371,11 +489,11 @@
     var bounds = [0].concat(lines).concat([1]);
     var minBand = Math.max(2, Math.round(ah * 0.0035));
     var padY = Math.max(1.5, ah * 0.0035);
-    /* 오선으로 나눈 경우: 악보 맨 위 인쇄된 제목 줄은 빼고 본문만 담는다 */
-    var limTop = 0, limBot = ah;
-    if (p.method === 'staff' && p.systems && p.systems.length) {
-      limTop = Math.max(0, p.systems[0].y0 + 1);
-      limBot = Math.min(ah, p.systems[p.systems.length - 1].y1 + ah * 0.006);
+    /* 위쪽 한계: 손으로 정한 위 자르기 → 자동으로 찾은 첫 단 꼭대기 */
+    var limTop = p.topCut != null ? p.topCut * ah : (p.headTrim != null ? p.headTrim : 0);
+    var limBot = ah;
+    if (p.systems && p.systems.length) {
+      limBot = Math.min(ah, p.systems[p.systems.length - 1].y1 + ah * 0.010);
     }
     var segs = [], i, y;
     for (i = 0; i < bounds.length - 1; i++) {
@@ -385,8 +503,13 @@
         if (an.sm[y] > BLANK) { if (top < 0) top = y; bot = y; }
       }
       if (top < 0 || (bot - top + 1) < minBand) continue;
-      segs.push({ y0: clamp((top - padY) / ah, 0, 1), y1: clamp((bot + padY) / ah, 0, 1) });
+      segs.push({
+        y0: clamp((top - padY) / ah, 0, 1),
+        y1: clamp((bot + padY) / ah, 0, 1),
+        sy1: 0, staff: false, lyrics: []
+      });
     }
+    segs.forEach(function (s) { enrichSeg(p, s); });
     /* 좌우 끝: 격자에서 잉크가 있는 열의 최소·최대 */
     var x0 = an.gw, x1 = -1;
     segs.forEach(function (s) {
@@ -418,8 +541,7 @@
     var best = null, bestLen = 0;
     for (var i = 0; i < bounds.length - 1; i++) {
       var y0 = Math.round(bounds[i] * an.ah) + 2, y1 = Math.round(bounds[i + 1] * an.ah) - 2;
-      /* 그 구간에서 잉크가 가장 적은 줄을 찾는다 */
-      var acc = 0, run = 0, runStart = 0, bestIn = null;
+      var run = 0, runStart = 0, bestIn = null;
       for (var y = y0; y < y1; y++) {
         if (an.sm[y] <= BLANK) { if (!run) runStart = y; run++; if (run > (bestIn ? bestIn[1] - bestIn[0] : 0)) bestIn = [runStart, y]; }
         else run = 0;
@@ -463,8 +585,196 @@
     return lines[idx];
   }
 
+  function resetLines(p) {
+    p.lines = (p.aut || []).slice();
+    computeSegs(p);
+    return p.segs;
+  }
+
+  /* ── 1-b) 세로 마디선 찾기 · 마디 나누기 ─────────────────── */
+  function barXs(p) {
+    if (p._bars) return p._bars;
+    var an = p._an; if (!an) return [];
+    var luma = an.luma, thr = an.thr, aw = an.aw;
+    var staves = (p.staves || []).slice(0, 8);
+    if (!staves.length) { p._bars = []; return p._bars; }
+    var perStaff = [];
+    staves.forEach(function (st) {
+      var y0 = Math.round(st.y0), y1 = Math.round(st.y1), sp = st.sp;
+      var rows = y1 - y0 + 1;
+      if (rows < 6) return;
+      var xL = Math.round(p.X0 * aw) + Math.round(sp * 6.0);   /* 높은음자리표·괄호 자리는 뺀다 */
+      var xR = Math.round(p.X1 * aw) - Math.round(sp * 2.2);
+      var list = [];
+      for (var x = xL; x <= xR; x++) {
+        var dark = 0, longest = 0, run = 0, y;
+        for (y = y0; y <= y1; y++) {
+          if (luma[y * aw + x] < thr) { dark++; run++; if (run > longest) longest = run; }
+          else run = 0;
+        }
+        if (dark < rows * 0.90 || longest < rows * 0.85) continue;
+        /* 음표 기둥이면 끝에 음표 머리(넓은 덩어리)가 붙는다 → 마디선이 아님.
+           단, 마디선 옆에 음표가 붙은 경우도 있으므로 좌우로 고루 퍼진 덩어리만 본다. */
+        var blob = false;
+        for (var k = 0; k < 4; k++) {
+          var yy = Math.round(y0 + sp * (k + 0.5));
+          if (yy < 0 || yy >= an.ah) continue;
+          var a = x; while (a > 0 && luma[yy * aw + a - 1] < thr) a--;
+          var b = x; while (b < aw - 1 && luma[yy * aw + b + 1] < thr) b++;
+          var left = x - a, right = b - x;
+          if (Math.min(left, right) > sp * 0.42) { blob = true; break; }
+        }
+        if (blob) continue;
+        list.push(x);
+      }
+      /* 붙어 있는 후보는 하나로 */
+      var merged = [];
+      list.forEach(function (x) {
+        var last = merged[merged.length - 1];
+        if (last && x - last[last.length - 1] <= Math.max(2, Math.round(sp * 0.22))) last.push(x);
+        else merged.push([x]);
+      });
+      perStaff.push(merged.map(function (g) { return g[(g.length - 1) >> 1]; }));
+    });
+    if (!perStaff.length) { p._bars = []; return p._bars; }
+    var tol = Math.max(3, Math.round(aw * 0.006));
+    var base = perStaff[0];
+    var keep = [];
+    base.forEach(function (x) {
+      var hit = 1;
+      for (var i = 1; i < perStaff.length; i++) {
+        for (var j = 0; j < perStaff[i].length; j++) {
+          if (Math.abs(perStaff[i][j] - x) <= tol) { hit++; break; }
+        }
+      }
+      var need = perStaff.length >= 2 ? Math.ceil(perStaff.length * 0.55) : 1;
+      if (hit >= need) keep.push(x);
+    });
+    /* 한 단짜리 악보: 기둥이 섞여 들어오면 간격이 고르지 않다 → 고르게 남긴다 */
+    if (keep.length > 2) {
+      var gaps = [];
+      for (var i = 1; i < keep.length; i++) gaps.push(keep[i] - keep[i - 1]);
+      var med = gaps.slice().sort(function (a, b) { return a - b; })[gaps.length >> 1];
+      var even = [keep[0]];
+      for (var k = 1; k < keep.length; k++) {
+        if (keep[k] - even[even.length - 1] > med * 0.45) even.push(keep[k]);
+      }
+      keep = even;
+    }
+    p._bars = keep.map(function (x) { return x / aw; });
+    return p._bars;
+  }
+
+  /* 한 단을 'per'마디씩 자르는 세로선 위치를 만든다 */
+  function autoBars(p, per) {
+    per = Math.max(2, Number(per) || 2);
+    var xs = barXs(p);
+    var cuts = [];
+    var x0 = p.X0, x1 = p.X1;
+    if (xs.length) {
+      for (var i = per - 1; i < xs.length; i += per) cuts.push(xs[i]);
+    } else {
+      /* 마디선을 못 찾으면 한 줄을 4마디로 보고 반씩 */
+      var bars = 4;
+      for (var j = per; j < bars; j += per) cuts.push(x0 + (x1 - x0) * j / bars);
+    }
+    cuts = cuts.filter(function (x) { return x > x0 + 0.04 && x < x1 - 0.04; });
+    p.linesV = cuts;
+    return cuts;
+  }
+
+  function setLinesV(p, xs) {
+    p.linesV = (xs || []).filter(function (x) { return x > 0.01 && x < 0.99; }).sort(function (a, b) { return a - b; });
+    return p.linesV;
+  }
+  function addLineV(p, nx) {
+    var xs = (p.linesV || []).slice();
+    for (var i = 0; i < xs.length; i++) if (Math.abs(xs[i] - nx) < 0.02) return null;
+    if (nx < 0.03 || nx > 0.97) return null;
+    xs.push(nx);
+    return setLinesV(p, xs), nx;
+  }
+  function removeLineV(p, idx) {
+    var xs = (p.linesV || []).slice();
+    if (idx < 0 || idx >= xs.length) return;
+    xs.splice(idx, 1);
+    setLinesV(p, xs);
+  }
+  function moveLineV(p, idx, nx) {
+    var xs = (p.linesV || []).slice().sort(function (a, b) { return a - b; });
+    if (idx < 0 || idx >= xs.length) return null;
+    var lo = idx > 0 ? xs[idx - 1] + 0.02 : 0.03;
+    var hi = idx < xs.length - 1 ? xs[idx + 1] - 0.02 : 0.97;
+    xs[idx] = clamp(nx, lo, hi);
+    setLinesV(p, xs);
+    return xs[idx];
+  }
+  function clearBars(p) { p.linesV = []; return p.linesV; }
+
+  /* 위 자르기(첫 단 위 제목·빈칸 빼기) */
+  function setTopCut(p, ny) {
+    p.topCut = (ny == null) ? null : clamp(ny, 0.005, 0.6);
+    computeSegs(p);
+    return p.topCut;
+  }
+
+  /* ── 1-c) 가사 줄 손보기 ─────────────────────────────────── */
+  function pageSeg(p, i) { return (p.segs || [])[i]; }
+
+  function nudgeLyric(p, si, li, dy) {
+    var s = pageSeg(p, si); if (!s || !s.lyrics[li]) return null;
+    var an = p._an, H = an.ah;
+    var b = s.lyrics[li];
+    var d = dy / H;
+    b.y0 = clamp(b.y0 + d, 0, 1);
+    b.y1 = clamp(b.y1 + d, 0, 1);
+    if (b.y1 - b.y0 < 0.004) { b.y0 -= 0.002; b.y1 += 0.002; }
+    return b;
+  }
+
+  function growLyric(p, si, li, dy) {
+    var s = pageSeg(p, si); if (!s || !s.lyrics[li]) return null;
+    var b = s.lyrics[li], d = dy / p._an.ah;
+    b.y0 = Math.max(0, b.y0 - d);
+    b.y1 = Math.min(1, b.y1 + d);
+    return b;
+  }
+
+  /* 두 줄이 한 줄로 잡혔을 때 그 안의 가장 빈 줄에서 가른다 */
+  function splitLyric(p, si, li) {
+    var s = pageSeg(p, si); if (!s || !s.lyrics[li]) return null;
+    var an = p._an, b = s.lyrics[li];
+    var y0 = Math.round(b.y0 * an.ah), y1 = Math.round(b.y1 * an.ah);
+    var best = null, run = 0, st = 0;
+    for (var y = y0 + 2; y < y1 - 1; y++) {
+      if (an.sm[y] <= BLANK) { if (!run) st = y; run++; if (!best || run > best[1] - best[0]) best = [st, y]; }
+      else run = 0;
+    }
+    if (!best || best[1] - best[0] < 1) return null;
+    var cut = (best[0] + best[1]) / 2 / an.ah;
+    s.lyrics.splice(li, 1, { y0: b.y0, y1: cut }, { y0: cut, y1: b.y1 });
+    return s.lyrics;
+  }
+
+  function dropLyric(p, si, li) {
+    var s = pageSeg(p, si); if (!s || !s.lyrics[li]) return null;
+    s.lyrics.splice(li, 1);
+    return s.lyrics;
+  }
+
+  function redetectLyrics(p) {
+    (p.segs || []).forEach(function (s) { s.lyrics = []; enrichSeg(p, s); });
+    return p.segs;
+  }
+
+  /* 페이지의 절 수 (가사 시작 절 번호 반영) */
+  function pageVerseCount(p) {
+    var n = 0;
+    (p.segs || []).forEach(function (s) { if (s.lyrics && s.lyrics.length + (p.verseOfs || 0) > n) n = s.lyrics.length + (p.verseOfs || 0); });
+    return n;
+  }
+
   /* ── 2) 흰 종이 → 투명 (잉크만 남김) ───────────────────────── */
-  /* 종이 밝기를 국소적으로 재서(사진의 그늘·조명 얼룩) 종이만 골라 지운다 */
   function maskOf(p) {
     if (p._mask) return p._mask;
     var img = p.img;
@@ -480,17 +790,15 @@
       var l = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0;
       L[i] = l; hist[l]++;
     }
-    /* 잉크(어두운 쪽 2%) 기준 */
     var acc = 0, black = 30;
     for (i = 0; i < 256; i++) { acc += hist[i]; if (acc >= n * 0.02) { black = i; break; } }
 
-    /* 국소 종이 밝기 — 24px 칸마다 밝은 쪽 20% 의 평균 */
     var B = 24, bw = Math.ceil(w / B), bh = Math.ceil(h / B);
     var wmap = new Float32Array(bw * bh);
     var buf = new Uint8Array(B * B);
     for (var by = 0; by < bh; by++) {
       for (var bx = 0; bx < bw; bx++) {
-        var cnt = 0, sum = 0, th = 0;
+        var cnt = 0, sum = 0;
         for (y = by * B; y < Math.min(h, by * B + B); y++) {
           for (x = bx * B; x < Math.min(w, bx * B + B); x++) { buf[cnt++] = L[y * w + x]; }
         }
@@ -498,8 +806,7 @@
         var sub = buf.subarray(0, cnt).slice().sort();
         var start = Math.floor(cnt * 0.8);
         for (i = start; i < cnt; i++) sum += sub[i];
-        th = sum / Math.max(1, cnt - start);
-        wmap[by * bw + bx] = th;
+        wmap[by * bw + bx] = sum / Math.max(1, cnt - start);
       }
     }
     for (i = 0; i < n; i++) {
@@ -513,7 +820,7 @@
       wl = Math.max(wl, black + 30);
       var cov = (wl - L[i]) / (wl - black);
       cov = cov <= 0 ? 0 : cov >= 1 ? 1 : cov;
-      cov = Math.pow(cov, 1.02);                /* 가는 오선이 살아나게 */
+      cov = Math.pow(cov, 1.02);
       d[i * 4] = 255; d[i * 4 + 1] = 255; d[i * 4 + 2] = 255;
       d[i * 4 + 3] = (cov * 255) | 0;
     }
@@ -531,7 +838,6 @@
     cx.fillRect(0, 0, m.width, m.height);
     cx.globalCompositeOperation = 'destination-in';
     cx.drawImage(m, 0, 0);
-    ctx2d(cv).globalCompositeOperation = 'source-over';
     p._tint = { color: color, cv: cv };
     return cv;
   }
@@ -543,50 +849,71 @@
   /* ── 3) 슬라이드 짜기 ─────────────────────────────────────── */
   var SLIDE_ASPECT = 16 / 9;
 
-  function contentHeightOf(p, group, gapPx) {
-    var h = 0;
-    group.forEach(function (s) { h += (s.y1 - s.y0); });
-    return h * p.h + gapPx * Math.max(0, group.length - 1);
-  }
-
-  function fitScale(p, group, boxW, boxH, gapPx) {
-    var cw = Math.max(1, (p.X1 - p.X0) * p.w);
-    var ch = Math.max(1, contentHeightOf(p, group, gapPx));
-    return Math.min(boxW / cw, boxH / ch);
-  }
-
-  function groupHeight(group) {
-    var h = 0;
-    group.forEach(function (s) { h += (s.y1 - s.y0); });
-    return h;
-  }
-
-  function autoCount(p, boxW, boxH, gapPx) {
-    var best = 1;
-    for (var k = 2; k <= 4 && k <= p.segs.length; k++) {
-      var g = p.segs.slice(0, k);
-      var sc = fitScale(p, g, boxW, boxH, gapPx);
-      var avg = groupHeight(g) * p.h / k * sc;   /* 한 단이 차지하는 세로 길이 */
-      if (avg >= boxH * 0.17) best = k; else break;
+  /* 한 쪽의 조각 목록: 단 × 세로 마디 조각 (읽는 순서: 왼쪽→오른쪽, 위→아래) */
+  function pageItems(p, verse) {
+    var items = [];
+    var segs = p.segs || [];
+    var xs = [p.X0].concat((p.linesV || []).slice().sort(function (a, b) { return a - b; })).concat([p.X1]);
+    for (var k = 0; k < segs.length; k++) {
+      var s = segs[k];
+      for (var i = 0; i < xs.length - 1; i++) {
+        var x0 = xs[i], x1 = xs[i + 1];
+        if (x1 - x0 < 0.03) continue;
+        var ly = null;
+        if (s.lyrics && s.lyrics.length) {
+          if (verse == null) ly = { y0: s.sy1, y1: s.y1 };   /* 전체 가사: 모두 한 덩어리로 */
+          else {
+            var rel = verse - 1 - (p.verseOfs || 0);
+            if (rel >= 0) ly = s.lyrics[Math.min(rel, s.lyrics.length - 1)];
+          }
+        }
+        items.push({ seg: s, x0: x0, x1: x1, ly: ly, si: k });
+      }
     }
-    return best;
+    return items;
+  }
+
+  function verseList(verse, pages) {
+    var maxV = 1;
+    pages.forEach(function (p) { maxV = Math.max(maxV, pageVerseCount(p)); });
+    if (verse === 'all' || verse == null) return { list: [null], max: maxV };
+    if (verse === 'seq') {
+      var l = [];
+      for (var v = 1; v <= maxV; v++) l.push(v);
+      return { list: l, max: maxV };
+    }
+    var n = Math.max(1, Math.min(maxV, Number(verse) || 1));
+    return { list: [n], max: maxV };
   }
 
   function buildSlides(pages, opts) {
     var out = [];
     var W = 1600, H = W / SLIDE_ASPECT;
     var box = contentBox(W, H, opts);
-    pages.forEach(function (p, pi) {
-      if (!p.segs || !p.segs.length) return;
-      var gapPx = p.h * 0.012;
-      if (opts.units === 'page') {
-        out.push({ pi: pi, segs: [{ y0: p.segs[0].y0, y1: p.segs[p.segs.length - 1].y1 }] });
-        return;
-      }
-      var n = opts.units === 'auto'
-        ? autoCount(p, box.w, box.h, gapPx)
-        : Math.max(1, Number(opts.units) || 2);
-      for (var i = 0; i < p.segs.length; i += n) out.push({ pi: pi, segs: p.segs.slice(i, i + n) });
+    var vl = verseList(opts.verse, pages);
+    vl.list.forEach(function (v) {
+      pages.forEach(function (p, pi) {
+        if (!p.segs || !p.segs.length) return;
+        var hasLyr = pageVerseCount(p) > 0;
+        if (v != null && hasLyr) {
+          var rel = v - 1 - (p.verseOfs || 0);
+          if (rel < 0 || rel >= pageVerseCount(p)) return;   /* 이 쪽에 없는 절 */
+        }
+        if (v != null && v > 1 && !hasLyr) return;            /* 가사 없는 쪽은 한 번만 */
+        if (opts.units === 'page') {
+          if (!p.segs.length) return;
+          var whole = {
+            y0: p.segs[0].y0, y1: p.segs[p.segs.length - 1].y1,
+            sy1: p.segs[p.segs.length - 1].y1, lyrics: [], staff: false
+          };
+          out.push({ pi: pi, items: [{ seg: whole, x0: p.X0, x1: p.X1, ly: null, si: 0 }], verse: v });
+          return;
+        }
+        var items = pageItems(p, v);
+        if (!items.length) return;
+        var n = opts.units === 'auto' ? autoCount(p, items, box, opts) : Math.max(1, Number(opts.units) || 2);
+        for (var i = 0; i < items.length; i += n) out.push({ pi: pi, items: items.slice(i, i + n), verse: v });
+      });
     });
     out.forEach(function (s, i) { s.index = i; });
     return out;
@@ -598,6 +925,62 @@
     var top = (opts.titleOn && opts.title) ? H * 0.135 : H * padPct / 100;
     var bottom = H * (opts.num ? 0.085 : padPct / 100);
     return { x: padX, y: top, w: W - padX * 2, h: H - top - bottom };
+  }
+
+  /* 조각 하나의 픽셀 크기 (가사 띠 포함) */
+  function itemRects(items, mw, mh) {
+    return items.map(function (it) {
+      var w = Math.max(1, (it.x1 - it.x0) * mw);
+      var h = Math.max(1, (it.seg.sy1 - it.seg.y0) * mh);
+      var ly = it.ly ? {
+        x: it.x0 * mw, y: it.ly.y0 * mh,
+        w: Math.max(1, (it.x1 - it.x0) * mw),
+        h: Math.max(1, (it.ly.y1 - it.ly.y0) * mh)
+      } : null;
+      return { w: w, h: h, ly: ly, x: it.x0 * mw, y: it.seg.y0 * mh };
+    });
+  }
+
+  function fitScale(rects, box, opts, H) {
+    var zw = (opts.zoomW != null ? opts.zoomW : 100) / 100;
+    var zh = (opts.zoomH != null ? opts.zoomH : 100) / 100;
+    var ls = (opts.lyricScale != null ? opts.lyricScale : 100) / 100;
+    var maxS = Infinity;
+    rects.forEach(function (r) {
+      maxS = Math.min(maxS, box.w / (r.w * zw));
+      if (r.ly) maxS = Math.min(maxS, box.w / (r.ly.w * zw * ls));
+    });
+    var gapH = H * 0.018, lyGap = H * 0.010;
+    var hsum = 0, fixed = 0;
+    rects.forEach(function (r) {
+      hsum += r.h * zh + (r.ly ? r.ly.h * zh * ls : 0);
+      if (r.ly) fixed += lyGap;
+    });
+    fixed += gapH * Math.max(0, rects.length - 1);
+    var sH = (box.h - fixed) / Math.max(1, hsum);
+    return Math.max(0.0001, Math.min(maxS, sH));
+  }
+
+  function groupHeight(group) {
+    var h = 0;
+    group.forEach(function (it) { h += (it.seg.sy1 - it.seg.y0); });
+    return h;
+  }
+
+  function autoCount(p, items, box, opts) {
+    var best = 1;
+    if (!items.length) return 1;
+    var mw = 1600, mh = 1600 * (p.h / p.w) * (p.X1 - p.X0 || 1);
+    for (var k = 2; k <= 4 && k <= items.length; k++) {
+      var g = items.slice(0, k);
+      var rects = itemRects(g, mw, mh);
+      var sc = fitScale(rects, box, opts, 900);
+      var avg = 0;
+      rects.forEach(function (r) { avg += r.h * sc; });
+      avg /= k;
+      if (avg >= box.h * 0.17) best = k; else break;
+    }
+    return best;
   }
 
   /* ── 4) 한 장 그리기 ──────────────────────────────────────── */
@@ -663,6 +1046,18 @@
     cx.restore();
   }
 
+  /* 한 띠를 그린다. bold = 가사를 진하게(살짝 겹쳐 그려 획을 두껍게) */
+  function drawBand(cx, src, r, dx, dy, dw, dh, bold) {
+    cx.drawImage(src, r.x, r.y, r.w, r.h, dx, dy, dw, dh);
+    if (!bold) return;
+    var o = Math.max(0.7, dh * 0.009);
+    var prev = cx.globalAlpha;
+    cx.globalAlpha = prev * 0.8;
+    var offs = [[-o, 0], [o, 0], [0, -o], [0, o], [-o * 0.7, -o * 0.7], [o * 0.7, o * 0.7]];
+    for (var i = 0; i < offs.length; i++) cx.drawImage(src, r.x, r.y, r.w, r.h, dx + offs[i][0], dy + offs[i][1], dw, dh);
+    cx.globalAlpha = prev;
+  }
+
   function renderSlide(slide, pages, opts, W) {
     W = W || 1600;
     var H = Math.round(W / SLIDE_ASPECT);
@@ -673,23 +1068,35 @@
     if (opts.titleOn && opts.title) drawTitle(cx, W, H, th, opts.title);
 
     var p = pages[slide.pi];
-    if (p && p.segs && p.segs.length) {
-      var box = contentBox(W, H, opts);
+    if (p && slide.items && slide.items.length) {
       var tint = tintOf(p, th.ink);
-      var mw = tint.width, mh = tint.height;
-      var cw = Math.max(1, (p.X1 - p.X0) * mw);
-      var gapMask = mh * 0.012;
-      var ch = 0;
-      slide.segs.forEach(function (s) { ch += (s.y1 - s.y0) * mh; });
-      ch += gapMask * Math.max(0, slide.segs.length - 1);
-      var sc = Math.min(box.w / cw, box.h / ch);
-      var dx = box.x + (box.w - cw * sc) / 2;
-      var dy = box.y + (box.h - ch * sc) / 2;
-      slide.segs.forEach(function (s) {
-        var sy = s.y0 * mh, sh = (s.y1 - s.y0) * mh;
-        var dh = sh * sc;
-        cx.drawImage(tint, p.X0 * mw, sy, cw, sh, dx, dy, cw * sc, dh);
-        dy += dh + gapMask * sc;
+      var rects = itemRects(slide.items, tint.width, tint.height);
+      var box = contentBox(W, H, opts);
+      var ls = (opts.lyricScale != null ? opts.lyricScale : 100) / 100;
+      var zw = (opts.zoomW != null ? opts.zoomW : 100) / 100;
+      var zh = (opts.zoomH != null ? opts.zoomH : 100) / 100;
+      var s = fitScale(rects, box, opts, H);
+      var sx = s * zw, sy = s * zh;
+      var gapH = H * 0.018, lyGap = H * 0.010;
+      var tot = 0;
+      rects.forEach(function (r, i) {
+        tot += r.h * sy + (r.ly ? lyGap + r.ly.h * sy * ls : 0) + (i ? gapH : 0);
+      });
+      var offX = (opts.offX || 0) * box.w / 100, offY = (opts.offY || 0) * box.h / 100;
+      var y = box.y + (box.h - tot) / 2 + offY;
+      rects.forEach(function (r, i) {
+        if (i) y += gapH;
+        var dx = box.x + (box.w - r.w * sx) / 2 + offX;
+        drawBand(cx, tint, r, dx, y, r.w * sx, r.h * sy, false);
+        y += r.h * sy;
+        if (r.ly) {
+          y += lyGap;
+          var lw = Math.min(box.w * 1.02, r.ly.w * sx * ls);
+          var lh = r.ly.h * sy * ls;
+          var dxl = dx + (r.w * sx - lw) / 2;
+          drawBand(cx, tint, r.ly, dxl, y, lw, lh, !!opts.lyricBold);
+          y += lh;
+        }
       });
     }
     if (opts.num) drawNum(cx, W, H, th, slide.index + 1, opts.total || 1);
@@ -720,6 +1127,8 @@
     loadFiles: loadFiles,
     prepare: prepare,
     ready: ready,
+    deskew: deskew,
+    estimateSkew: estimateSkew,
     loadImage: loadImage,
     setCustomBg: function (img) { S.customBg = img; },
     customBg: function () { return S.customBg; },
@@ -731,7 +1140,30 @@
     removeLine: removeLine,
     moveLine: moveLine,
     autoLines: function (p) { return (p.aut || []).slice(); },
-    resetLines: function (p) { p.lines = (p.aut || []).slice(); computeSegs(p); return p.segs; },
+    resetLines: resetLines,
+    /* 세로(마디) 분할 */
+    bars: autoBars,
+    barXs: barXs,
+    setLinesV: setLinesV,
+    addLineV: addLineV,
+    removeLineV: removeLineV,
+    moveLineV: moveLineV,
+    clearBars: clearBars,
+    /* 위 자르기 */
+    setTopCut: setTopCut,
+    topCutOf: function (p) {
+      if (p.topCut != null) return p.topCut;
+      if (p.headTrim != null && p._an) return p.headTrim / p._an.ah;
+      return 0;
+    },
+    /* 가사 줄 */
+    nudgeLyric: nudgeLyric,
+    growLyric: growLyric,
+    splitLyric: splitLyric,
+    dropLyric: dropLyric,
+    redetectLyrics: redetectLyrics,
+    pageVerseCount: pageVerseCount,
+    /* 슬라이드 */
     buildSlides: buildSlides,
     renderSlide: renderSlide,
     slideJpeg: slideJpeg,

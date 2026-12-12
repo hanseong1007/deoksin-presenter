@@ -499,9 +499,10 @@
         <div class="smstage" id="smStage"><div class="smempty">악보 사진(JPG·PNG)이나 PDF를 올려 주세요</div></div>
         <div class="mpages" id="smPages"></div>
         <div class="smmainbar">
-          <button class="btn small" id="smAddLine">＋ 분할선</button>
+          <button class="btn small" id="smAddLine">＋ 가로선</button>
+          <button class="btn small" id="smAddVLine">＋ 세로 마디선</button>
           <button class="btn small" id="smResetLine">자동으로 맞추기</button>
-          <span class="small muted">선을 끌어 옮기고 ✕ 로 지웁니다. 악보 빈 곳을 누르면 선이 생깁니다.</span>
+          <span class="small muted">선을 끌어 옮기고 ✕ 로 지웁니다. 맨 위 주황선은 제목·빈칸을 잘라냅니다.</span>
         </div>
       </div>
       <div class="smside">
@@ -513,10 +514,43 @@
         <input type="range" id="smWash" min="30" max="100" step="2" value="78">
         <label class="small muted" style="margin-top:8px">한 장에</label>
         <div class="seg small" id="smUnits">
-          <button type="button" data-u="1">1단</button>
-          <button type="button" data-u="2" class="on">2단</button>
-          <button type="button" data-u="3">3단</button>
+          <button type="button" data-u="1">1조각</button>
+          <button type="button" data-u="2" class="on">2조각</button>
+          <button type="button" data-u="3">3조각</button>
           <button type="button" data-u="auto">자동</button>
+        </div>
+        <label class="small muted" style="margin-top:8px">마디 나누기</label>
+        <div class="seg small" id="smBars">
+          <button type="button" data-b="none">안 나눔</button>
+          <button type="button" data-b="2" class="on">2마디씩</button>
+          <button type="button" data-b="3">3마디씩</button>
+          <button type="button" data-b="4">4마디씩</button>
+        </div>
+        <label class="small muted" style="margin-top:8px">가사</label>
+        <div class="seg small" id="smVerse">
+          <button type="button" data-v="all" class="on">전체</button>
+          <button type="button" data-v="1">1절</button>
+          <button type="button" data-v="2">2절</button>
+          <button type="button" data-v="seq">1→2절</button>
+        </div>
+        <div class="smline4">
+          <label class="small muted">가사 크기 <span id="smLyrVal">100%</span></label>
+          <input type="range" id="smLyrScale" min="100" max="220" step="5" value="100">
+          <label class="switch small"><input type="checkbox" id="smLyrBold"> 가사 진하게</label>
+          <label class="small muted">이 쪽 가사 시작
+            <input type="number" id="smVerseOfs" min="1" max="9" step="1" value="1" class="smnum"></label>
+        </div>
+        <div class="smlyrbox" id="smLyrBox"></div>
+        <label class="small muted" style="margin-top:8px">악보 크기</label>
+        <div class="smline4">
+          <span class="small muted">가로 <b id="smZoomWVal">100%</b></span>
+          <input type="range" id="smZoomW" min="60" max="140" step="2" value="100">
+          <span class="small muted">세로 <b id="smZoomHVal">100%</b></span>
+          <input type="range" id="smZoomH" min="60" max="140" step="2" value="100">
+          <span class="small muted">좌우 <b id="smOffXVal">0</b></span>
+          <input type="range" id="smOffX" min="-25" max="25" step="1" value="0">
+          <span class="small muted">위아래 <b id="smOffYVal">0</b></span>
+          <input type="range" id="smOffY" min="-25" max="25" step="1" value="0">
         </div>
         <label class="small muted" style="margin-top:8px">여백</label>
         <input type="range" id="smPad" min="2" max="9" step="1" value="4">

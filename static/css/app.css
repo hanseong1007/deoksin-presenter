@@ -451,6 +451,20 @@ body.tab-ppt .canvasbox{background:#05070d}
   border-radius:8px;padding:4px 10px;font-size:12px;font-weight:700;cursor:pointer;
 }
 #scoreModal .mpages button.on{background:var(--gold);color:#2b1c00;border-color:var(--gold)}
+#scoreModal .smline.v{left:0;right:auto;top:-6px;bottom:-6px;width:0;height:auto;border-top:0;border-left:2px dashed #5b9bff}
+#scoreModal .smline.v .vgrip{position:absolute;left:-11px;top:0;bottom:0;width:22px;pointer-events:auto;cursor:ew-resize;touch-action:none}
+#scoreModal .smline.v .vgrip::after{content:'';position:absolute;top:0;left:9px;width:5px;height:20px;border-radius:3px;background:#5b9bff;box-shadow:0 0 0 2px #0b1322}
+#scoreModal .smline.v .kill{right:auto;left:-12px;top:-12px;background:#5b9bff;color:#06122b}
+#scoreModal .smline.top{border-top-color:#f0b53c}
+#scoreModal .smline.top .grip::after{background:#f0b53c}
+#scoreModal .smline .n{position:absolute;left:6px;top:2px;font-size:10px;font-weight:800;color:#f0b53c;background:rgba(6,12,25,.75);border-radius:5px;padding:0 4px;white-space:nowrap}
+#scoreModal .smline4{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+#scoreModal .smline4 .switch{margin:2px 0}
+#scoreModal .smnum{background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:8px;padding:4px 8px;width:64px;color:var(--text);margin-left:6px}
+#scoreModal .smlyrbox{display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:132px;overflow:auto}
+#scoreModal .smlyrrow{display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;padding:3px 6px}
+#scoreModal .smlyrrow b{font-size:11px;min-width:52px;color:var(--muted)}
+#scoreModal .smlyrrow button{border:1px solid var(--line2);background:rgba(0,0,0,.25);color:var(--text);border-radius:6px;padding:1px 7px;font-size:11px;font-weight:800;cursor:pointer}
 #scoreModal .smside{display:flex;flex-direction:column}
 #scoreModal .smside input[type=text]{
   background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:9px;padding:9px 11px;outline:none;color:var(--text);
