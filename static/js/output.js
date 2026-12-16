@@ -15,7 +15,10 @@
   let S = null;
   let hls = null;
   let textKey = '', slideKey = '', imageKey = '', ytKey = '';
-  let ytPosterTimer = null;
+  let ytLoadTimer = null;
+  let ytWatchUrl = '';
+  let ytFallbackKey = '';
+  let ytFallbackBusy = false;
   let audioFade = null;
   let lastAudioVol = null;
 
@@ -235,7 +238,51 @@
     }
   }
 
+  function clearYtWatch() {
+    if (ytLoadTimer) { clearTimeout(ytLoadTimer); ytLoadTimer = null; }
+    ytWatchUrl = '';
+  }
+
+  function hideYtPoster() {
+    clearYtWatch();
+    $('ytPoster').classList.remove('on');
+  }
+
+  // 직접 스트림이 실패하거나 10초 안에 재생되지 않으면 유튜브 기본(임베드) 재생으로 자동 전환
+  function requestYtFallback(reason) {
+    if (!S || !S.yt || S.yt.kind === 'embed' || !S.yt.play_url) return;
+    if (ytFallbackBusy || ytFallbackKey === S.yt.play_url) return;
+    ytFallbackKey = S.yt.play_url;
+    ytFallbackBusy = true;
+    $('ytPosterTitle').textContent = '기본 재생으로 전환 중...';
+    $('ytPoster').classList.add('on');
+    fetch('/api/do', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'yt.fallback_embed' }),
+    }).then((r) => r.json()).then((j) => {
+      ytFallbackBusy = false;
+      if (j && j.state) apply(j.state);
+    }).catch(() => {
+      ytFallbackBusy = false;
+      if (S && S.yt) $('ytPosterTitle').textContent = '재생 오류 — 컨트롤러의 [기본 재생으로 전환]을 눌러 주세요';
+    });
+  }
+
+  function armYtWatch(url) {
+    if (!url || (ytLoadTimer && ytWatchUrl === url)) return;
+    clearYtWatch();
+    ytWatchUrl = url;
+    ytLoadTimer = setTimeout(() => {
+      ytLoadTimer = null;
+      if (!S || S.screen !== 'youtube' || !S.yt || S.yt.kind === 'embed') return;
+      if (S.yt.play_url !== url || !S.yt.playing) return;
+      // 10초 동안 readyState < 2 이거나 멈춰 있으면(네트워크 정체 포함) 폴백
+      if (ytEl.readyState < 2 || ytEl.paused || ytEl.error) requestYtFallback('timeout');
+    }, 10000);
+  }
+
   function detachYt() {
+    clearYtWatch();
     if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
     try { ytEl.pause(); } catch (e) {}
     ytEl.removeAttribute('src');
@@ -255,7 +302,9 @@
     const embed = $('ytEmbed');
     if (!y || !y.play_url) {
       detachYt();
+      ytFallbackKey = '';
       poster.classList.remove('on');
+      $('ytPosterTitle').textContent = '유튜브 재생 준비 중';
       embed.classList.remove('on');
       embed.removeAttribute('src');
       embedPlaying = null;
@@ -263,6 +312,7 @@
     }
     if (y.kind === 'embed') {
       detachYt();
+      ytFallbackKey = '';
       if (embed.getAttribute('src') !== y.play_url) {
         embed.src = y.play_url;
         embedPlaying = null;
@@ -280,16 +330,22 @@
     embed.classList.remove('on');
     if (embed.getAttribute('src')) embed.removeAttribute('src');
     embedPlaying = null;
+
+    // 미리보기·송출창 모두 포스터에 제목과 썸네일을 표시한다
+    $('ytPosterTitle').textContent = y.title || '유튜브 재생 준비 중';
+    const thumb = $('ytThumb');
+    if (y.thumb) { thumb.src = y.thumb; thumb.style.display = ''; }
+    else { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
+
     if (PREVIEW) {
       // 미리보기에서는 스트림을 두 번 받지 않도록 썸네일만 보여준다
       if (ytKey !== y.play_url) { ytKey = y.play_url; detachYt(); }
-      $('ytThumb').src = y.thumb || '';
-      $('ytPosterTitle').textContent = y.title || '유튜브 재생';
       poster.classList.add('on');
       return;
     }
     if (ytEl.dataset.url !== y.play_url) {
       detachYt();
+      ytFallbackKey = '';
       ytEl.dataset.url = y.play_url;
       ytKey = y.play_url;
       if (y.kind === 'hls' && window.Hls && window.Hls.isSupported()) {
@@ -297,29 +353,27 @@
         hls.loadSource(y.play_url);
         hls.attachMedia(ytEl);
         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
-          if (S.yt.playing) ytEl.play().catch(() => needTap());
+          if (S && S.yt && S.yt.playing) ytEl.play().catch(() => needTap());
         });
         hls.on(window.Hls.Events.ERROR, (evt, data) => {
-          if (data && data.fatal) {
-            poster.classList.add('on');
-            $('ytPosterTitle').textContent = '재생 오류 — 다시 [재생]을 눌러 주세요';
-          }
+          if (data && data.fatal) requestYtFallback('hls-error');
         });
       } else {
         ytEl.src = y.play_url;
         ytEl.load();
       }
       poster.classList.add('on');
-      if (ytPosterTimer) clearTimeout(ytPosterTimer);
-      ytPosterTimer = setTimeout(() => {
-        if (!ytEl.paused && ytEl.readyState > 2) poster.classList.remove('on');
-      }, 1500);
     }
     ytEl.volume = y.volume == null ? 0.9 : y.volume;
     if (S.screen !== 'youtube') { if (!ytEl.paused) ytEl.pause(); return; }
-    if (y.playing && ytEl.paused) ytEl.play().then(() => poster.classList.remove('on')).catch(() => needTap());
-    else if (!y.playing && !ytEl.paused) ytEl.pause();
-    if (!ytEl.paused && ytEl.readyState > 2) poster.classList.remove('on');
+    if (y.playing) {
+      if (ytEl.paused) ytEl.play().then(() => hideYtPoster()).catch(() => needTap());
+      if (ytEl.readyState >= 2 && !ytEl.paused) hideYtPoster();
+      else armYtWatch(y.play_url);
+    } else {
+      if (ytEl.paused) clearYtWatch();
+      else ytEl.pause();
+    }
   }
 
   // ------------------------------------------------------------ 전체 상태
@@ -430,9 +484,18 @@
     if (videoEl.loop) return;
     send('video.pause');
   });
-  ytEl.addEventListener('playing', () => { $('ytPoster').classList.remove('on'); });
+  ytEl.addEventListener('playing', () => { hideYtPoster(); });
+  ytEl.addEventListener('canplay', () => {
+    if (S && S.screen === 'youtube' && S.yt && S.yt.playing) hideYtPoster();
+  });
   ytEl.addEventListener('waiting', () => {
-    if (S && S.yt && S.yt.is_live) $('ytPoster').classList.remove('on');
+    if (S && S.yt && S.yt.is_live) hideYtPoster();
+  });
+  ytEl.addEventListener('error', () => {
+    if (!S || S.screen !== 'youtube' || !S.yt || S.yt.kind === 'embed' || !S.yt.play_url) return;
+    if (ytEl.dataset.url !== S.yt.play_url) return;
+    if (!ytEl.currentSrc && !ytEl.getAttribute('src')) return;  // 빈 src 정리 중 생기는 오류는 무시
+    requestYtFallback('error');
   });
 
   function needTap() {

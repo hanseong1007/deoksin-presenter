@@ -449,6 +449,29 @@ def main():
             embed = out.evaluate("() => document.getElementById('ytEmbed').getAttribute('src') || ''")
             check("유튜브 차단 시 기본 재생 대체", "youtube-nocookie.com/embed" in embed, embed[:90])
 
+        # 유튜브 기본 재생(임베드) 전환 버튼·상태 안내
+        page.click('[data-tab="youtube"]')
+        page.wait_for_timeout(300)
+        check("유튜브 기본 재생 전환 버튼", page.locator("#btnYtEmbed").count() == 1)
+        if state()["yt"].get("play_url") and state()["yt"].get("kind") != "embed":
+            page.click("#btnYtEmbed")
+            st_emb, _ = wait_state(lambda s: s["yt"]["kind"] == "embed", 5)
+        else:
+            page.click("#btnYtEmbed")
+            page.wait_for_timeout(500)
+            st_emb = state()
+        check("유튜브 기본 재생(임베드) 전환",
+              st_emb["yt"]["kind"] == "embed"
+              and "youtube-nocookie.com/embed" in st_emb["yt"]["play_url"],
+              st_emb["yt"]["play_url"][:90])
+        page.wait_for_timeout(300)
+        yts = page.inner_text("#ytStatus")
+        check("임베드 모드 상태 안내", "임베드" in yts, yts[:80])
+        out.wait_for_timeout(400)
+        check("임베드 송출창 표시", out.evaluate(
+            "() => document.getElementById('ytEmbed').classList.contains('on')"
+            " && !document.getElementById('ytPoster').classList.contains('on')"))
+
         # ---------------------------------------------------------- 8 리모컨
         mctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True,
                                    has_touch=True, device_scale_factor=2)

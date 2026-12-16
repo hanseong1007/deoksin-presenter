@@ -240,10 +240,12 @@ def _yt_video_id(url: str) -> str:
     return m.group(1) if m else ""
 
 
-def _register_stream(url: str) -> str:
+def _register_stream(url: str, headers: dict | None = None) -> str:
     tok = uuid.uuid4().hex[:16]
     with TOKENS_LOCK:
-        STREAM_TOKENS[tok] = {"url": url, "created": time.time()}
+        STREAM_TOKENS[tok] = {"url": url,
+                              "headers": {str(k): str(v) for k, v in (headers or {}).items() if v},
+                              "created": time.time()}
         # 오래된 토큰 정리
         now = time.time()
         for k in [k for k, v in STREAM_TOKENS.items() if now - v["created"] > 6 * 3600]:
@@ -256,6 +258,63 @@ def _proxy_headers(extra: dict | None = None) -> dict:
     if extra:
         h.update({k: v for k, v in extra.items() if v})
     return h
+
+
+# 프록시 요청에서 그대로 넘기면 안 되는 헤더 (호스트·길이·압축은 requests가 직접 정한다)
+_STRIP_UPSTREAM = {"host", "content-length", "accept-encoding", "connection",
+                   "transfer-encoding", "keep-alive", "range", "te", "upgrade"}
+
+
+def _stream_request_headers(info: dict, extra: dict | None = None) -> dict:
+    """yt-dlp가 준 http_headers(User-Agent·쿠키 등)를 우선 사용하고 필요한 헤더를 덧붙인다."""
+    stored = {}
+    for k, v in (info.get("headers") or {}).items():
+        if not k or v is None or str(k).lower() in _STRIP_UPSTREAM:
+            continue
+        stored[str(k)] = str(v)
+    h = _proxy_headers(stored)
+    if extra:
+        h.update({k: v for k, v in extra.items() if v})
+    return h
+
+
+def _yt_embed_url(vid: str) -> str:
+    return ("https://www.youtube-nocookie.com/embed/" + vid +
+            "?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
+
+
+def _yt_video_id_from_state(y: dict) -> str:
+    for key in ("url", "direct", "play_url"):
+        vid = _yt_video_id(y.get(key) or "")
+        if vid:
+            return vid
+    m = re.search(r"/embed/([A-Za-z0-9_-]{11})", y.get("play_url") or "")
+    return m.group(1) if m else ""
+
+
+def _yt_apply_embed(y: dict, vid: str, *, title: str = "", thumb: str | None = None,
+                    is_live: bool | None = None, duration=None, error: str = "",
+                    url: str | None = None, playing: bool | None = None) -> None:
+    """yt 상태를 유튜브 기본(임베드) 재생으로 바꾼다."""
+    if url is not None:
+        y["url"] = url
+    if title:
+        y["title"] = title
+    elif not y.get("title") or y.get("title") == "유튜브 재생 준비 중":
+        y["title"] = "유튜브 (기본 재생)"
+    if thumb is not None:
+        y["thumb"] = thumb
+    if is_live is not None:
+        y["is_live"] = bool(is_live)
+    if duration is not None:
+        y["duration"] = duration or 0
+    y.update({"kind": "embed", "play_url": _yt_embed_url(vid), "direct": "",
+              "seek": 0.0, "seek_id": int(y.get("seek_id") or 0) + 1,
+              "error": error})
+    if playing is not None:
+        y["playing"] = bool(playing)
+    HUB.state["screen"] = "youtube"
+    HUB.state["black"] = False
 
 
 # --------------------------------------------------------------- 액션
@@ -466,38 +525,71 @@ def apply_action(action: str, d: dict) -> dict:
             y["error"] = res.get("error", "재생 주소를 가져오지 못했습니다.")
             vid = _yt_video_id(url)
             if vid:  # 광고 없는 직접 재생이 막히면 기본(임베드) 재생으로 넘어간다
-                embed = ("https://www.youtube-nocookie.com/embed/" + vid +
-                         "?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
-                y.update({"url": url, "title": "유튜브 (기본 재생)", "kind": "embed",
-                          "play_url": embed, "playing": True, "is_live": False,
-                          "duration": 0, "thumb": "", "seek_id": y["seek_id"] + 1})
-                set_screen("youtube")
-                HUB.state["black"] = False
-                extra["yt"] = {"ok": False, "embed": True, "error": y["error"],
+                _yt_apply_embed(y, vid, title="유튜브 (기본 재생)", thumb="",
+                                is_live=False, duration=0, url=url, playing=True,
+                                error=y["error"])
+                extra["yt"] = {"ok": False, "embed": True, "kind": "embed",
+                               "title": y["title"], "error": y["error"],
                                "message": "광고 없는 재생이 차단되어 기본 재생으로 열었습니다. 광고가 나올 수 있습니다."}
             else:
                 extra["yt"] = {"ok": False, "error": y["error"]}
         else:
-            tok = _register_stream(res["direct"])
-            if res["kind"] == "hls":
-                play_url = f"/yt/hls/{tok}/playlist.m3u8"
+            # 직접 재생 주소가 실제로 응답하는지 짧게 확인 (5초)
+            stream_ok, why = youtube.check_stream(res["direct"], res.get("headers") or {},
+                                                  kind=res.get("kind") or "file", timeout=5.0)
+            if not stream_ok:
+                vid = res.get("id") or _yt_video_id(url)
             else:
-                play_url = f"/yt/stream/{tok}"
-            y.update({"url": url, "title": res.get("title", ""),
-                      "kind": res["kind"], "play_url": play_url,
-                      "direct": res["direct"], "playing": True, "seek": 0.0,
-                      "seek_id": y["seek_id"] + 1, "is_live": res.get("is_live", False),
-                      "duration": res.get("duration") or 0,
-                      "thumb": res.get("thumbnail") or "", "error": ""})
-            set_screen("youtube")
-            HUB.state["black"] = False
-            rec = lib.setdefault("yt_recent", [])
-            rec = [r for r in rec if r.get("url") != url]
-            rec.insert(0, {"url": url, "title": res.get("title", ""), "at": time.time()})
-            lib["yt_recent"] = rec[:12]
-            store.save_library(lib)
-            extra["yt"] = {"ok": True, "title": res.get("title", ""),
-                           "is_live": res.get("is_live", False), "kind": res["kind"]}
+                vid = ""
+            if vid:  # 403·연결 실패·정체 → 기본(임베드) 재생으로 자동 폴백
+                _yt_apply_embed(y, vid, title=res.get("title") or "유튜브 (기본 재생)",
+                                thumb=res.get("thumbnail") or "",
+                                is_live=res.get("is_live", False),
+                                duration=res.get("duration") or 0, url=url, playing=True,
+                                error=f"직접 재생 확인 실패({why})")
+                extra["yt"] = {"ok": False, "embed": True, "kind": "embed",
+                               "title": y["title"], "error": y["error"],
+                               "message": "광고 없는 직접 재생이 막혀 기본 재생(임베드)으로 열었습니다. 광고가 나올 수 있습니다."}
+            elif not stream_ok:
+                y["error"] = f"직접 재생 확인 실패({why})"
+                extra["yt"] = {"ok": False, "error": y["error"]}
+            else:
+                tok = _register_stream(res["direct"], res.get("headers") or {})
+                if res["kind"] == "hls":
+                    play_url = f"/yt/hls/{tok}/playlist.m3u8"
+                else:
+                    play_url = f"/yt/stream/{tok}"
+                y.update({"url": url, "title": res.get("title", ""),
+                          "kind": res["kind"], "play_url": play_url,
+                          "direct": res["direct"], "playing": True, "seek": 0.0,
+                          "seek_id": y["seek_id"] + 1, "is_live": res.get("is_live", False),
+                          "duration": res.get("duration") or 0,
+                          "thumb": res.get("thumbnail") or "", "error": ""})
+                set_screen("youtube")
+                HUB.state["black"] = False
+                rec = lib.setdefault("yt_recent", [])
+                rec = [r for r in rec if r.get("url") != url]
+                rec.insert(0, {"url": url, "title": res.get("title", ""), "at": time.time()})
+                lib["yt_recent"] = rec[:12]
+                store.save_library(lib)
+                extra["yt"] = {"ok": True, "title": res.get("title", ""),
+                               "is_live": res.get("is_live", False), "kind": res["kind"]}
+    elif action == "yt.fallback_embed":
+        y = HUB.state["yt"]
+        if y.get("kind") == "embed" and y.get("play_url"):
+            extra["yt"] = {"ok": True, "embed": True, "kind": "embed",
+                           "title": y.get("title", ""),
+                           "message": "이미 기본 재생(임베드) 모드입니다."}
+        else:
+            vid = _yt_video_id_from_state(y) or _yt_video_id(d.get("url") or "")
+            if not vid:
+                extra["yt"] = {"ok": False,
+                               "error": "전환할 유튜브 영상이 없습니다. 먼저 유튜브 주소로 재생을 눌러 주세요."}
+            else:
+                _yt_apply_embed(y, vid, error="")
+                extra["yt"] = {"ok": True, "embed": True, "kind": "embed",
+                               "title": y.get("title", ""),
+                               "message": "기본 재생(임베드)으로 전환했습니다. 광고가 나올 수 있습니다."}
     elif action in ("yt.toggle", "yt.play", "yt.pause"):
         y = HUB.state["yt"]
         if action == "yt.toggle":
@@ -871,7 +963,7 @@ def yt_stream(tok):
     info = STREAM_TOKENS.get(tok)
     if not info:
         abort(404)
-    headers = _proxy_headers({"Range": request.headers.get("Range")})
+    headers = _stream_request_headers(info, {"Range": request.headers.get("Range")})
     try:
         r = requests.get(info["url"], headers=headers, stream=True, timeout=40)
     except Exception as exc:
@@ -911,7 +1003,7 @@ def yt_hls(tok, rest):
     if rest in ("playlist.m3u8", "index.m3u8", "playlist"):
         base = info["url"]
         try:
-            r = requests.get(base, headers=_proxy_headers(), timeout=25)
+            r = requests.get(base, headers=_stream_request_headers(info), timeout=25)
         except Exception as exc:
             abort(502, description=str(exc))
         if r.status_code >= 400:
@@ -923,7 +1015,7 @@ def yt_hls(tok, rest):
         target = _unb64(request.args.get("u", ""))
         if not target:
             abort(400)
-        headers = _proxy_headers({"Range": request.headers.get("Range")})
+        headers = _stream_request_headers(info, {"Range": request.headers.get("Range")})
         try:
             r = requests.get(target, headers=headers, stream=True, timeout=40)
         except Exception as exc:

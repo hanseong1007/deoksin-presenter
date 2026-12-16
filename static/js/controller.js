@@ -103,8 +103,16 @@
     $('videoCur').textContent = fmt(v.time != null ? v.time : v.seek);
     if (!videoDragging && v.duration) $('videoSeek').value = Math.round(((v.time || 0) / v.duration) * 1000);
 
-    $('ytVol').value = Math.round(((s.yt && s.yt.volume) || 0.9) * 100);
-    if (s.yt && s.yt.title) $('ytStatus').textContent = '재생 중: ' + s.yt.title + (s.yt.is_live ? ' (실시간)' : '');
+    const yt = s.yt || {};
+    $('ytVol').value = Math.round((yt.volume == null ? 0.9 : yt.volume) * 100);
+    if (yt.play_url && yt.title) {
+      const live = yt.is_live ? ' (실시간)' : '';
+      if (yt.kind === 'embed') {
+        $('ytStatus').textContent = '기본 재생(임베드) 모드 · ' + yt.title + live + ' — 광고가 나올 수 있습니다.';
+      } else {
+        $('ytStatus').textContent = '광고 없이 재생 중: ' + yt.title + live;
+      }
+    }
 
     if (LIB.style && s.style) LIB.style = Object.assign({}, LIB.style, s.style);
   }
@@ -834,8 +842,12 @@
     try {
       const r = await doAction('yt.load', { url: url });
       if (r.yt && r.yt.ok) {
-        $('ytStatus').textContent = '재생 중: ' + r.yt.title + (r.yt.is_live ? ' (실시간)' : '');
+        $('ytStatus').textContent = '광고 없이 재생 중: ' + r.yt.title + (r.yt.is_live ? ' (실시간)' : '');
         toast('광고 없이 재생합니다.', 'ok');
+      } else if (r.yt && r.yt.embed) {
+        $('ytStatus').textContent = '기본 재생(임베드) 모드 · ' + (r.yt.title || '유튜브') +
+          ' — 광고가 나올 수 있습니다.';
+        toast(r.yt.message || '기본 재생(임베드)으로 열었습니다.', 'ok');
       } else {
         $('ytStatus').textContent = '재생 실패: ' + ((r.yt && r.yt.error) || '알 수 없는 오류');
         toast('유튜브 재생 실패 — 주소를 확인해 주세요.', 'err');
@@ -850,6 +862,20 @@
   $('ytUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') playYt(); });
   $('ytToggle').addEventListener('click', () => doAction('yt.toggle'));
   $('ytStop').addEventListener('click', () => doAction('yt.stop'));
+  $('btnYtEmbed').addEventListener('click', async () => {
+    try {
+      const r = await doAction('yt.fallback_embed');
+      if (r.yt && r.yt.ok) {
+        $('ytStatus').textContent = r.yt.kind === 'embed' && !r.yt.message
+          ? ('기본 재생(임베드) 모드 · ' + (r.yt.title || '유튜브'))
+          : (r.yt.message || ('기본 재생(임베드)으로 전환: ' + (r.yt.title || '유튜브')));
+        toast('기본 재생(임베드)으로 전환했습니다.', 'ok');
+      } else {
+        $('ytStatus').textContent = '전환 실패: ' + ((r.yt && r.yt.error) || '재생 중인 유튜브가 없습니다.');
+        toast('기본 재생으로 전환할 수 없습니다.', 'err');
+      }
+    } catch (e) {}
+  });
   let ytvolTimer = null;
   $('ytVol').addEventListener('input', (e) => {
     clearTimeout(ytvolTimer);
