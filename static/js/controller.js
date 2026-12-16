@@ -46,6 +46,23 @@
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  // 서버(app.py _chunks)와 같은 규칙으로 페이지 수를 센다: 빈 줄·[1절]·[후렴] 표시로 절을 나눔
+  const STANZA_LABEL = /^\s*(?:제?\s*\d{1,2}\s*절|[1-9]\s*[.)]|후렴(?:구|절)?|찬양\s*후렴|refrain|chorus)\s*[:：.]?\s*$/i;
+  function countChunks(body, maxLines) {
+    const raw = String(body || '').replace(/\r/g, '').split('\n');
+    const ml = Math.max(1, parseInt(maxLines, 10) || 2);
+    let pages = 0, cur = 0;
+    const flush = () => { if (cur > 0) { pages += Math.ceil(cur / ml); cur = 0; } };
+    raw.forEach((ln) => {
+      const s = (ln || '').trim();
+      if (!s) { flush(); return; }
+      if (s.length <= 14 && STANZA_LABEL.test(s)) { flush(); return; }
+      cur += 1;
+    });
+    flush();
+    return Math.max(1, pages);
+  }
+
   // ------------------------------------------------------------ 상태 반영
   const SCREEN_LABEL = { standby: '대기화면', text: '자막', slide: 'PPT', image: '사진',
                          video: '동영상', youtube: '유튜브', blank: '배경만',
@@ -70,7 +87,8 @@
       else {
         now = (t.title ? t.title : (t.lines && t.lines[0]) || '자막');
         const chunk = t.chunk_count > 1 ? ' (' + (t.chunk + 1) + '/' + t.chunk_count + ')' : '';
-        sub = '자막' + chunk + (t.kind === 'lyrics' ? ' · 찬양' : t.kind === 'order' ? ' · 예배순서' : '');
+        sub = '자막' + chunk + (t.kind === 'lyrics' ? ' · 찬양' : t.kind === 'order' ? ' · 예배순서' : '') +
+          (t.stanza ? ' · ' + t.stanza : '');
       }
     } else if (s.screen === 'slide') {
       now = 'PPT ' + (s.slide.index + 1) + ' / ' + s.slide.total;
@@ -115,6 +133,7 @@
     }
 
     if (LIB.style && s.style) LIB.style = Object.assign({}, LIB.style, s.style);
+    updateLyricChunkInfo();
   }
 
   // ------------------------------------------------------------ 라이브러리
@@ -175,8 +194,10 @@
     $('textBody').value = t ? t.body || '' : '';
     if (t) {
       const ml = (ST && ST.style && ST.style.max_lines) || LIB.style.max_lines || 2;
-      const lines = (t.body || '').split('\n').filter((x) => x.trim());
-      $('textChunkInfo').textContent = lines.length ? Math.ceil(lines.length / ml) + '장 중 1장부터' : '';
+      const n = countChunks(t.body || '', ml);
+      $('textChunkInfo').textContent = n > 1 ? (n + '장') : '';
+    } else {
+      $('textChunkInfo').textContent = '';
     }
     renderTextList();
     if (scroll) $('textBody').focus();
@@ -220,7 +241,8 @@
     if (sel.text) selectText(sel.text, false);
     toast('삭제했습니다.');
   });
-  $('btnTextPrev').addEventListener('click', () => doAction('text.prev'));
+  $('btnTextPrev').addEventListener('click', () => nav('prev'));
+  $('btnTextNext').addEventListener('click', () => nav('next'));
   $('textBody').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); showText(); }
   });
@@ -249,8 +271,22 @@
     const t = LIB.lyrics.find((x) => x.id === id);
     $('lyricTitle').value = t ? t.title || '' : '';
     $('lyricBody').value = t ? t.body || '' : '';
+    updateLyricChunkInfo();
     renderLyricList();
     if (focus) $('lyricBody').focus();
+  }
+  function updateLyricChunkInfo() {
+    const el = $('lyricChunkInfo');
+    if (!el) return;
+    const t = LIB.lyrics.find((x) => x.id === sel.lyric);
+    if (!t) { el.textContent = ''; return; }
+    const ml = (ST && ST.style && ST.style.max_lines) || LIB.style.max_lines || 2;
+    const body = $('lyricBody') ? $('lyricBody').value : (t.body || '');
+    const n = countChunks(body, ml);
+    const showing = ST && ST.screen === 'text' && ST.text && ST.text.kind === 'lyrics' && ST.text.item_id === t.id;
+    el.textContent = showing && ST.text.chunk_count > 1
+      ? ((ST.text.chunk + 1) + ' / ' + ST.text.chunk_count + '장')
+      : (n > 1 ? (n + '장') : '');
   }
   async function saveLyric(silent) {
     if (!sel.lyric) sel.lyric = uid();
@@ -277,7 +313,9 @@
   });
   $('btnLyricSave').addEventListener('click', () => saveLyric(false));
   $('btnLyricShow').addEventListener('click', () => showLyric());
-  $('btnLyricPrev').addEventListener('click', () => doAction('text.prev'));
+  $('btnLyricPrev').addEventListener('click', () => nav('prev'));
+  $('btnLyricNext').addEventListener('click', () => nav('next'));
+  $('lyricBody').addEventListener('input', updateLyricChunkInfo);
   $('btnLyricDelete').addEventListener('click', async () => {
     if (!sel.lyric) return;
     if (!confirm('이 찬양을 삭제할까요?')) return;
@@ -305,7 +343,11 @@
         '<button class="btn small ghost" data-act="down">↓</button>' +
         '<button class="btn small danger" data-act="del">✕</button></div></td>';
       tr.querySelectorAll('input').forEach((inp) => {
-        inp.addEventListener('input', () => { o[inp.dataset.f] = inp.value; });
+        inp.addEventListener('input', () => {
+          // 저장이 끝나 LIB 가 새로 바뀌어도 같은 id 의 항목을 찾아 고친다
+          const cur = LIB.order.find((x) => x.id === o.id) || o;
+          cur[inp.dataset.f] = inp.value;
+        });
       });
       tr.querySelector('[data-act="show"]').addEventListener('click', async () => {
         await saveOrder(true);
@@ -336,10 +378,10 @@
     await saveLib({ order: LIB.order });
     if (!silent) toast('예배 순서를 저장했습니다.', 'ok');
   }
-  $('btnOrderAdd').addEventListener('click', () => {
+  $('btnOrderAdd').addEventListener('click', async () => {
     LIB.order.push({ id: uid(), time: '', title: '새 순서', who: '', note: '' });
     renderOrder();
-    saveLib({ order: LIB.order });
+    await saveLib({ order: LIB.order });
   });
   $('btnOrderSave').addEventListener('click', () => saveOrder(false));
   $('btnOrderStart').addEventListener('click', async () => {
@@ -376,9 +418,23 @@
     viewStep = 0;
     $('stepMode').checked = deck.step_mode !== false;
     $('slideAudioChk').checked = deck.slide_audio !== false;
-    $('deckInfo').textContent = deck.slides.length + '장 · ' + (deck.name || '');
+    const pngMode = deck.render === 'powerpoint-png';
+    $('deckInfo').textContent = deck.slides.length + '장 · ' + (deck.name || '') +
+      (pngMode ? ' · PowerPoint PNG(원본 그대로)' : '');
     $('deckSelect').value = deckId;
+    updatePngButton();
     renderRail(); renderSlideEditor();
+  }
+  function updatePngButton() {
+    const btn = $('btnDeckPng');
+    if (!btn) return;
+    const ok = !!(PP && PP.available && deck && deck.source && deck.render !== 'powerpoint-png');
+    btn.disabled = !ok;
+    if (!PP || !PP.available) btn.title = (PP && PP.message) || 'Windows PC에 Microsoft PowerPoint가 있어야 합니다.';
+    else if (!deck) btn.title = '먼저 PPT를 불러오세요.';
+    else if (deck.render === 'powerpoint-png') btn.title = '이미 PowerPoint PNG로 가져온 덱입니다.';
+    else if (!deck.source) btn.title = '원본 pptx 파일이 없어 다시 가져올 수 없습니다.';
+    else btn.title = '이 PPT를 PowerPoint로 고화질 PNG 슬라이드로 다시 가져옵니다 (깨짐 0%)';
   }
   function renderRail() {
     const rail = $('slideRail');
@@ -475,15 +531,36 @@
   $('deckFile').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;
+    const usePng = $('deckPng').checked;
     const fd = new FormData(); fd.append('file', f);
-    toast('PPT를 불러오는 중...');
+    toast(usePng ? 'PPT를 PowerPoint PNG로 가져오는 중...' : 'PPT를 불러오는 중...');
     try {
-      const r = await fetch('/api/pptx/upload', { method: 'POST', body: fd }).then((x) => x.json());
+      const url = '/api/pptx/upload' + (usePng ? '?render=png' : '');
+      const r = await fetch(url, { method: 'POST', body: fd }).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || '업로드 실패');
       await loadDecks(r.deck.id);
-      toast('PPT를 불러왔습니다: ' + r.deck.name, 'ok');
+      if (r.mode === 'png') toast('PowerPoint PNG로 깨짐 없이 가져왔습니다: ' + r.deck.name, 'ok');
+      else if (r.deck.warning_count) toast('PPT를 불러왔습니다(' + r.deck.name + ') — 일부 요소 ' + r.deck.warning_count + '건을 변환하지 못했습니다. PowerPoint PNG 가져오기를 써 보세요.', 'err');
+      else toast('PPT를 불러왔습니다: ' + r.deck.name, 'ok');
     } catch (err) { toast('PPT 등록 실패: ' + err.message, 'err'); }
     e.target.value = '';
+  });
+  $('btnDeckPng').addEventListener('click', async () => {
+    if (!deck || !deck.source) return;
+    if (!confirm('이 PPT를 PowerPoint로 고화질 PNG 슬라이드로 다시 가져올까요?\n원본 모양 그대로 나가지만 글자 편집과 한 컷씩 등장은 되지 않습니다.')) return;
+    const btn = $('btnDeckPng');
+    btn.disabled = true; btn.textContent = '⏳ PowerPoint에서 그림을 만드는 중...';
+    try {
+      const r = await api('/api/pptx/' + encodeURIComponent(deck.id) + '/render-png', { method: 'POST', body: '{}' });
+      if (!r.ok) throw new Error(r.error || 'PNG 가져오기 실패');
+      await loadDecks(deck.id);
+      toast('PowerPoint PNG로 다시 가져왔습니다: ' + deck.name, 'ok');
+    } catch (err) {
+      toast('PNG 가져오기 실패: ' + err.message, 'err');
+    } finally {
+      btn.textContent = '🖼 PNG로 다시 가져오기';
+      updatePngButton();
+    }
   });
   $('btnDeckNew').addEventListener('click', async () => {
     const name = prompt('새 발표 이름', '새 발표');
@@ -668,6 +745,12 @@
     $('btnPpEnd').disabled = !PP.available;
     $('ppStatus').textContent = PP.message || (PP.available ? '사용 가능' : '사용할 수 없음');
     $('btnPpOpen').title = PP.available ? 'PowerPoint 원본 슬라이드쇼를 엽니다' : (PP.message || '');
+    $('deckPng').disabled = !PP.available;
+    $('deckPng').title = PP.available
+      ? 'PowerPoint가 직접 그린 PNG 슬라이드로 가져옵니다 (깨짐 0%, 글자 편집은 안 됨)'
+      : ((PP.message || 'Windows PC에 Microsoft PowerPoint가 있어야 합니다.'));
+    if (!PP.available) $('deckPng').checked = false;
+    updatePngButton();
   }
   loadPpStatus();
   async function ppOpen() {
@@ -1048,20 +1131,24 @@
   $('mPrev').addEventListener('click', () => nav('prev'));
   $('mNext').addEventListener('click', () => nav('next'));
   async function nav(dir) {
+    // 탭이 아니라 '지금 화면에 나가 있는 것'을 기준으로 넘긴다
     if (ST && ST.ppt && ST.ppt.active) {
       return doAction(dir === 'next' ? 'powerpoint.next' : 'powerpoint.prev');
     }
-    const act = dir === 'next' ? 'text.next' : 'text.prev';
-    if (curTab === 'ppt' && deck) {
-      await doAction(dir === 'next' ? 'slide.next' : 'slide.prev');
-      if (ST && ST.screen === 'slide' && ST.slide.deck_id === deck.id) {
-        slideIndex = ST.slide.index;
-        viewStep = ST.slide.step;
-        renderRail(); renderSlideEditor();
+    if (ST && ST.screen === 'slide' && ST.slide && ST.slide.deck_id) {
+      const r = await doAction(dir === 'next' ? 'slide.next' : 'slide.prev');
+      const s = (r && r.state) || ST;
+      if (deck && s && s.screen === 'slide' && s.slide.deck_id === deck.id) {
+        slideIndex = s.slide.index;
+        viewStep = s.slide.step;
+        if (curTab === 'ppt') { renderRail(); renderSlideEditor(); }
       }
-      return;
+      return r;
     }
-    await doAction(act);
+    if (ST && ST.screen === 'image') {
+      return doAction(dir === 'next' ? 'image.next' : 'image.prev');
+    }
+    return doAction(dir === 'next' ? 'text.next' : 'text.prev');
   }
   $('mShow').addEventListener('click', showCurrent);
   async function showCurrent() {
@@ -1096,15 +1183,34 @@
   $('qOrder').addEventListener('click', () => switchTab('order'));
 
   // ------------------------------------------------------------ 단축키
+  function handleKey(k) {
+    if (k === 'PageDown') { nav('next'); return true; }
+    if (k === 'PageUp') { nav('prev'); return true; }
+    if (k === 'b' || k === 'B') { doAction('black.toggle'); return true; }
+    if (k === 'c' || k === 'C') { doAction('text.clear'); return true; }
+    if (k === 's' || k === 'S') { doAction('standby.show'); return true; }
+    if (k === 'Enter') { showCurrent(); return true; }
+    return false;
+  }
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
     const tag = (e.target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-    if (e.key === 'PageDown') { e.preventDefault(); nav('next'); }
-    else if (e.key === 'PageUp') { e.preventDefault(); nav('prev'); }
-    else if (e.key === 'b' || e.key === 'B') doAction('black.toggle');
-    else if (e.key === 'c' || e.key === 'C') doAction('text.clear');
-    else if (e.key === 's' || e.key === 'S') doAction('standby.show');
-    else if (e.key === 'Enter') { e.preventDefault(); showCurrent(); }
+    const editing = tag === 'input' || tag === 'textarea' || tag === 'select';
+    // PageUp/PageDown 은 글자를 치는 키가 아니므로 입력칸에 포커스가 있어도(리스트를 누르면
+    // 가사 입력칸으로 포커스가 옮겨감) 항상 슬라이드를 넘긴다.
+    if ((e.key === 'PageDown' || e.key === 'PageUp') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      handleKey(e.key);
+      return;
+    }
+    if (editing) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (handleKey(e.key)) e.preventDefault();
+  });
+  // 미리보기(iframe) 안을 클릭해도 PageDown·PageUp 이 컨트롤러로 전달되도록
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || e.data.type !== 'presenter-key') return;
+    if (e.data.key === 'PageDown' || e.data.key === 'PageUp') handleKey(e.data.key);
   });
 
   // ------------------------------------------------------------ 초기화

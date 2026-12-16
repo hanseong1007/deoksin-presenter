@@ -30,7 +30,7 @@
       const t = s.text || {};
       now = s.screen === 'blank' ? '자막 없음' : (t.title || (t.lines && t.lines[0]) || '자막');
       const c = t.chunk_count > 1 ? ' (' + (t.chunk + 1) + '/' + t.chunk_count + ')' : '';
-      sub = '자막' + c;
+      sub = (t.kind === 'lyrics' ? '찬양' : '자막') + c + (t.stanza ? ' · ' + t.stanza : '');
     } else if (s.screen === 'slide') {
       now = 'PPT ' + (s.slide.index + 1) + ' / ' + s.slide.total;
       sub = s.slide.name || '';
@@ -90,11 +90,13 @@
   $('btnNext').addEventListener('click', () => {
     if (ST && ST.ppt && ST.ppt.active) act('powerpoint.next');
     else if (ST && ST.screen === 'slide') act('slide.next');
+    else if (ST && ST.screen === 'image') act('image.next');
     else act('text.next');
   });
   $('btnPrev').addEventListener('click', () => {
     if (ST && ST.ppt && ST.ppt.active) act('powerpoint.prev');
     else if (ST && ST.screen === 'slide') act('slide.prev');
+    else if (ST && ST.screen === 'image') act('image.prev');
     else act('text.prev');
   });
   $('btnBlack').addEventListener('click', () => {

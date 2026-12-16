@@ -160,6 +160,40 @@ def main():
         l2 = out.evaluate("() => document.querySelector('#textLines').innerText")
         check("찬양 다음 절", l2 != ltxt, l2.replace("\n", " / "))
 
+        # 절 표시(1절·2절·후렴) 가사: 다음/이전 버튼·PageDown(입력칸 포커스 포함)·송출창 반영
+        page.click("#btnLyricNew")
+        page.wait_for_timeout(250)
+        page.fill("#lyricTitle", "은혜의 찬양")
+        page.fill("#lyricBody", "1절\n은혜의 노래를 부릅니다\n주의 사랑 안에서\n\n2절\n주의 말씀 붙들고\n걸어갑니다\n\n후렴\n은혜 은혜\n놀라운 은혜")
+        page.wait_for_timeout(200)
+        check("찬양 절 표시 인식", "3장" in page.inner_text("#lyricChunkInfo"), page.inner_text("#lyricChunkInfo"))
+        page.click("#btnLyricShow")
+        out.wait_for_timeout(450)
+        st = out.evaluate("() => [document.getElementById('textStanza').innerText, document.getElementById('textLines').innerText]")
+        check("찬양 1절 송출", st[0] == "1절" and "은혜의 노래" in st[1], st)
+        page.click("#btnLyricNext")
+        out.wait_for_timeout(350)
+        st = out.evaluate("() => [document.getElementById('textStanza').innerText, document.getElementById('textLines').innerText]")
+        check("찬양 패널 [다음 ▶] 버튼", st[0] == "2절" and "주의 말씀" in st[1], st)
+        page.click("#btnLyricNext")
+        out.wait_for_timeout(350)
+        st = out.evaluate("() => [document.getElementById('textStanza').innerText, document.getElementById('textLines').innerText]")
+        check("찬양 1절→2절→후렴", st[0] == "후렴" and "은혜 은혜" in st[1], st)
+        page.click("#btnLyricPrev")
+        out.wait_for_timeout(350)
+        check("찬양 패널 [◀ 이전] 버튼", state()["text"]["stanza"] == "2절", state()["text"]["stanza"])
+        # 입력칸에 포커스가 있어도 PageDown/PageUp 이 넘긴다
+        page.click("#lyricList .li >> nth=0")
+        page.click("#btnLyricShow")
+        out.wait_for_timeout(400)
+        page.click("#lyricBody")
+        page.keyboard.press("PageDown")
+        page.wait_for_timeout(400)
+        check("찬양 PageDown(입력칸 포커스)", state()["text"]["stanza"] == "2절", state()["text"]["stanza"])
+        page.keyboard.press("PageUp")
+        page.wait_for_timeout(350)
+        check("찬양 PageUp", state()["text"]["stanza"] == "1절", state()["text"]["stanza"])
+
         # ---------------------------------------------------------- 3 PPT
         before = set(d["id"] for d in requests.get(BASE + "/api/pptx").json()["decks"])
         page.click('[data-tab="ppt"]')
@@ -205,6 +239,16 @@ def main():
         out.wait_for_timeout(600)
         stxt2 = out.evaluate("() => document.getElementById('slideBox').innerText")
         check("PPT 슬라이드 이동", "성경 봉독" in stxt2 or "요한복음" in stxt2, stxt2[:60])
+
+        # PPT 탭이 열려 있어도 '다음 ▶'은 지금 화면(찬양)을 넘겨야 한다 (회귀)
+        post_action("text.show", kind="lyrics", item_id="l_sample1", chunk=0)
+        out.wait_for_timeout(400)
+        page.click("#mNext")
+        out.wait_for_timeout(400)
+        s_nav = state()
+        check("탭과 무관하게 화면 기준으로 다음 넘김(회귀)",
+              s_nav["screen"] == "text" and s_nav["text"]["chunk"] == 1,
+              (s_nav["screen"], s_nav["text"]["chunk"]))
 
         # 편집: 제목 글자 고치기
         page.click("#slideRail .thumb >> nth=0")
@@ -372,17 +416,30 @@ def main():
         else:
             check("PowerPoint 미설치 안내", (r.get("ppt") or {}).get("ok") is False,
                   (r.get("ppt") or {}).get("error"))
+        check("PowerPoint PNG 옵션 상태",
+              page.is_disabled("#deckPng") == (not pp.get("available"))
+              and page.is_disabled("#btnDeckPng") == (not pp.get("available")),
+              f"available={pp.get('available')}")
 
         # ---------------------------------------------------------- 4 사진
         img = SAMPLES / "bg_photo.png"
         r = upload("image", img)
         check("사진 업로드", r.get("ok"), r.get("items", [{}])[0].get("name"))
         item = r["items"][0]
+        upload("image", img)  # 이전/다음 확인용 두 번째 사진
         post_action("image.show", url=item["url"], name=item["name"])
         out.wait_for_timeout(500)
         ion = out.evaluate("() => document.getElementById('imageLayer').classList.contains('on')")
         natural = out.evaluate("() => document.getElementById('imageEl').naturalWidth")
         check("사진 송출", ion and natural > 0, natural)
+        imgs = requests.get(BASE + "/api/library").json()["images"]
+        if len(imgs) >= 2:
+            page.click("#mNext")
+            page.wait_for_timeout(350)
+            check("사진 다음", state()["image"]["url"] != item["url"], state()["image"]["name"])
+            page.click("#mPrev")
+            page.wait_for_timeout(350)
+            check("사진 이전", state()["image"]["url"] == item["url"], state()["image"]["name"])
 
         # ---------------------------------------------------------- 5 음악
         r = upload("audio", SAMPLES / "찬양_반주_예시.mp3")
@@ -430,6 +487,15 @@ def main():
         out.wait_for_timeout(500)
         v3 = out.evaluate("() => document.getElementById('videoEl').paused")
         check("동영상 일시정지", v3, v3)
+        page.click('[data-tab="video"]')
+        page.wait_for_timeout(250)
+        page.check("#videoRepeat")
+        out.wait_for_timeout(400)
+        check("동영상 반복", state()["video"]["repeat"] is True
+              and out.evaluate("() => document.getElementById('videoEl').loop") is True,
+              state()["video"]["repeat"])
+        page.uncheck("#videoRepeat")
+        out.wait_for_timeout(300)
 
         # ---------------------------------------------------------- 7 유튜브
         t0 = time.time()

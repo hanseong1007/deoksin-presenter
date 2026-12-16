@@ -87,6 +87,11 @@
     title.style.display = titleShow ? '' : 'none';
     title.textContent = (s.text && s.text.title) || '';
 
+    const stanza = $('textStanza');
+    const stanzaText = (s.text && s.text.stanza) || '';
+    stanza.textContent = stanzaText;
+    stanza.classList.toggle('on', !!stanzaText);
+
     const lines = $('textLines');
     lines.innerHTML = '';
     lines.classList.toggle('no-outline', !st.outline);
@@ -128,6 +133,7 @@
         maxBottom = Math.max(maxBottom, r.bottom);
       };
       collect(title);
+      collect($('textStanza'));
       collect(lines);
       collect(foot);
       if (!isFinite(minTop)) return true;
@@ -171,6 +177,7 @@
     }
     videoEl.volume = v.volume == null ? 0.9 : v.volume;
     videoEl.muted = PREVIEW ? true : !!v.muted;
+    videoEl.loop = !!v.repeat;
     if (videoEl.dataset.seekId !== String(v.seek_id)) {
       videoEl.dataset.seekId = String(v.seek_id);
       if (v.seek_id > 0 && v.seek > 0 && Math.abs(videoEl.currentTime - v.seek) > 0.4) {
@@ -527,6 +534,11 @@
     document.body.classList.toggle('fs', !!document.fullscreenElement);
   });
   document.addEventListener('keydown', (e) => {
+    if (PREVIEW && (e.key === 'PageDown' || e.key === 'PageUp')) {
+      e.preventDefault();
+      window.parent.postMessage({ type: 'presenter-key', key: e.key }, location.origin);
+      return;
+    }
     if (e.key === 'f' || e.key === 'F') toggleFs();
   });
   stage.addEventListener('dblclick', toggleFs);

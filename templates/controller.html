@@ -77,6 +77,7 @@
             <div class="spacer"></div>
             <span class="small muted" id="textChunkInfo"></span>
             <button class="btn" id="btnTextPrev">◀ 이전</button>
+            <button class="btn" id="btnTextNext">다음 ▶</button>
             <button class="btn primary big" id="btnTextShow">▶ 송출</button>
           </div>
           <div class="row">
@@ -90,7 +91,7 @@
     <div class="panel" data-panel="lyrics">
       <div class="panelhead">
         <h2>찬양 가사</h2>
-        <div class="hint">찬양 한 곡을 한 항목으로 저장합니다. 빈 줄로 절을 나누고, [송출] 후 다음으로 넘기면 절 순서대로 나갑니다.</div>
+        <div class="hint">찬양 한 곡을 한 항목으로 저장합니다. 빈 줄이나 <b>1절</b>·<b>후렴</b> 같은 표시로 절을 나누고, [송출] 후 다음으로 넘기면 절 순서대로 나갑니다.</div>
         <div class="grow"></div>
         <button class="btn small" id="btnLyricNew">＋ 새 찬양</button>
       </div>
@@ -105,7 +106,7 @@
         <div class="card editorpanel">
           <label for="lyricTitle">곡 제목</label>
           <input type="text" id="lyricTitle" placeholder="예) 나 같은 죄인 살리신">
-          <label for="lyricBody">가사 — 빈 줄로 절을 구분합니다</label>
+          <label for="lyricBody">가사 — 빈 줄이나 [1절]·[후렴] 표시로 절을 구분합니다</label>
           <textarea id="lyricBody" placeholder="나 같은 죄인 살리신&#10;주 은혜 놀라와&#10;&#10;잃었던 생명 찾았고&#10;광명을 얻었네"></textarea>
           <div class="row">
             <button class="btn" id="btnLyricSave">💾 저장</button>
@@ -113,6 +114,7 @@
             <div class="spacer"></div>
             <span class="small muted" id="lyricChunkInfo"></span>
             <button class="btn" id="btnLyricPrev">◀ 이전</button>
+            <button class="btn" id="btnLyricNext">다음 ▶</button>
             <button class="btn primary big" id="btnLyricShow">▶ 송출</button>
           </div>
         </div>
@@ -162,6 +164,8 @@
       <div class="pptbar" style="margin-top:6px">
         <label class="switch small"><input type="checkbox" id="stepMode" checked> 한 컷씩 등장 (클릭할 때마다 다음 줄)</label>
         <label class="switch small"><input type="checkbox" id="slideAudioChk" checked> 슬라이드 소리 재생</label>
+        <label class="switch small" title="Windows PC에 Microsoft PowerPoint가 설치되어 있으면, PowerPoint가 직접 그린 PNG 슬라이드로 가져와 글자·도형·폰트가 100% 원본 그대로 나갑니다. (글자 편집은 안 되고, 한 컷씩 등장은 꺼집니다)"><input type="checkbox" id="deckPng"> 🖼 PowerPoint PNG로 깨짐 없이 가져오기</label>
+        <button class="btn small" id="btnDeckPng" title="지금 불러온 PPT를 PowerPoint PNG 슬라이드로 다시 가져옵니다">🖼 PNG로 다시 가져오기</button>
         <span class="small muted" id="stepHint"></span>
       </div>
       <div class="pptgrid">

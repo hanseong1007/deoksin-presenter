@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -47,7 +48,8 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 def _text_state():
     return {"kind": "", "item_id": "", "chunk": 0, "chunk_count": 0,
-            "title": "", "lines": [], "footer": "", "index": 0, "total": 0}
+            "title": "", "lines": [], "footer": "", "index": 0, "total": 0,
+            "stanza": ""}
 
 
 def _video_state():
@@ -124,27 +126,57 @@ HUB = Hub(initial_state(PORT))
 
 # --------------------------------------------------------------- 도우미
 
-def _chunks(body: str, max_lines: int) -> list[list[str]]:
-    lines = (body or "").replace("\r", "").split("\n")
-    while lines and not lines[-1].strip():
-        lines.pop()
-    if not lines:
-        return [[""]]
+# 절 표시만 있는 줄 (예: "1절", "2절", "후렴", "Refrain", "1.")
+_STANZA_LABEL = re.compile(
+    r"^\s*(?:제?\s*\d{1,2}\s*절|[1-9]\s*[.)]|후렴(?:구|절)?|찬양\s*후렴|refrain|chorus)\s*[:：.]?\s*$",
+    re.IGNORECASE)
+
+
+def _stanza_label(line: str) -> str:
+    """줄 전체가 절 표시(1절·후렴 등)면 그 이름을, 아니면 빈 문자열을 돌려준다."""
+    s = (line or "").strip()
+    if not s or len(s) > 14 or not _STANZA_LABEL.match(s):
+        return ""
+    return s.rstrip(":：. ").strip()
+
+
+def _chunks(body: str, max_lines: int) -> list[dict]:
+    """본문을 한 화면에 나갈 페이지 목록 [{lines, stanza}]으로 나눈다.
+
+    빈 줄로 절을 나누고, '1절'·'2절'·'후렴' 처럼 절 이름만 있는 줄은
+    가사 줄로 내보내지 않고 그 절의 표시(stanza)로 붙인다.
+    한 절이 max_lines 줄보다 길면 절 안에서 페이지를 이어 나눈다.
+    """
+    raw = (body or "").replace("\r", "").split("\n")
     max_lines = max(1, int(max_lines or 2))
-    chunks, cur = [], []
-    for ln in lines:
+    stanzas: list[tuple[str, list[str]]] = []
+    label, cur = "", []
+
+    def flush():
+        nonlocal label, cur
+        if cur:
+            stanzas.append((label, cur))
+        cur = []
+        label = ""
+
+    for ln in raw:
         if not ln.strip():
-            if cur:
-                chunks.append(cur)
-                cur = []
+            flush()
             continue
-        cur.append(ln)
-        if len(cur) >= max_lines:
-            chunks.append(cur)
-            cur = []
-    if cur:
-        chunks.append(cur)
-    return chunks or [[""]]
+        lab = _stanza_label(ln)
+        if lab:
+            flush()
+            label = lab
+            continue
+        cur.append(ln.rstrip())
+    flush()
+    if not stanzas:
+        return [{"lines": [""], "stanza": ""}]
+    pages: list[dict] = []
+    for lab, lines in stanzas:
+        for i in range(0, len(lines), max_lines):
+            pages.append({"lines": lines[i:i + max_lines], "stanza": lab})
+    return pages or [{"lines": [""], "stanza": ""}]
 
 
 def _item_list(kind: str):
@@ -170,12 +202,14 @@ def _text_payload(kind: str, item: dict, chunk: int) -> dict:
             "title": item.get("time", ""), "lines": lines,
             "footer": item.get("note", ""), "index": index, "total": len(items),
         }
-    chunks = _chunks(item.get("body", ""), st.get("max_lines", 2))
-    chunk = max(0, min(int(chunk or 0), len(chunks) - 1))
+    pages = _chunks(item.get("body", ""), st.get("max_lines", 2))
+    chunk = max(0, min(int(chunk or 0), len(pages) - 1))
+    page = pages[chunk]
     return {
         "kind": kind, "item_id": item.get("id", ""), "chunk": chunk,
-        "chunk_count": len(chunks), "title": item.get("title", ""),
-        "lines": chunks[chunk], "footer": st.get("footer", ""),
+        "chunk_count": len(pages), "title": item.get("title", ""),
+        "lines": page["lines"], "stanza": page.get("stanza", ""),
+        "footer": st.get("footer", ""),
         "index": index, "total": len(items),
     }
 
@@ -443,6 +477,17 @@ def apply_action(action: str, d: dict) -> dict:
         HUB.state["image"] = {"url": d.get("url", ""), "name": d.get("name", "")}
         set_screen("image")
         HUB.state["black"] = False
+    elif action in ("image.next", "image.prev"):
+        images = lib.get("images", [])
+        if images:
+            cur_url = HUB.state["image"].get("url", "")
+            idx = next((i for i, x in enumerate(images) if x.get("url") == cur_url), -1)
+            step = 1 if action == "image.next" else -1
+            ni = (idx + step) % len(images) if idx >= 0 else 0
+            it = images[ni]
+            HUB.state["image"] = {"url": it.get("url", ""), "name": it.get("name", "")}
+            set_screen("image")
+            HUB.state["black"] = False
 
     elif action == "video.load":
         v = HUB.state["video"]
@@ -676,21 +721,22 @@ def api_events():
         role = "controller"
 
     def gen():
-        HUB.bump(role, 1)
+        hub = HUB  # 연결이 끊길 때 다른 허브(테스트 등)에 영향을 주지 않도록 이 연결의 허브를 붙잡는다
+        hub.bump(role, 1)
         last = -1
         try:
-            first = HUB.snapshot()
+            first = hub.snapshot()
             yield "retry: 1500\n\n"
             yield "data: " + json.dumps({"type": "state", "state": first}, ensure_ascii=False) + "\n\n"
             last = first["rev"]
             while True:
-                with HUB.lock:
-                    ok = HUB.lock.wait_for(lambda: HUB.state["rev"] != last, timeout=15)
-                    rev = HUB.state["rev"]
+                with hub.lock:
+                    ok = hub.lock.wait_for(lambda: hub.state["rev"] != last, timeout=15)
+                    rev = hub.state["rev"]
                     data = None
                     if ok and rev != last:
-                        data = json.loads(json.dumps(HUB.state))
-                        data["clients"] = dict(HUB.clients)
+                        data = json.loads(json.dumps(hub.state))
+                        data["clients"] = dict(hub.clients)
                     last = rev
                 if data is not None:
                     yield "data: " + json.dumps({"type": "state", "state": data}, ensure_ascii=False) + "\n\n"
@@ -699,7 +745,7 @@ def api_events():
         except GeneratorExit:
             pass
         finally:
-            HUB.bump(role, -1)
+            hub.bump(role, -1)
 
     return Response(stream_with_context(gen()), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
@@ -840,22 +886,103 @@ def api_pptx_upload():
         return jsonify({"ok": False, "error": "파일이 없습니다."}), 400
     if not f.filename.lower().endswith((".pptx", ".pptm")):
         return jsonify({"ok": False, "error": ".pptx 파일만 등록할 수 있습니다."}), 400
+    want_png = (request.args.get("render") or request.form.get("render") or "").lower() == "png"
     deck_id = "deck_" + uuid.uuid4().hex[:10]
     folder = store.deck_path(deck_id)
     folder.mkdir(parents=True, exist_ok=True)
     src = folder / "source" / store.safe_name(f.filename)
     src.parent.mkdir(parents=True, exist_ok=True)
     f.save(src)
+    source_rel = "source/" + src.name
+    if want_png:
+        base = None
+        try:
+            base = pptx_model.import_pptx(src, deck_id, folder)
+            base["source"] = source_rel
+        except Exception:
+            base = None
+        deck, err = _import_deck_as_png(deck_id, src.name, src, folder, base_deck=base,
+                                        source_rel=source_rel)
+        if deck is None:
+            return jsonify({"ok": False, "error": f"PowerPoint PNG 가져오기 실패: {err}"}), 400
+        store.save_deck(deck)
+        return jsonify({"ok": True, "mode": "png", "deck": {
+            "id": deck["id"], "name": deck["name"], "slides": len(deck["slides"])}})
     try:
         deck = pptx_model.import_pptx(src, deck_id, folder)
     except Exception as exc:
         return jsonify({"ok": False, "error": f"PPT를 읽지 못했습니다: {exc}"}), 400
-    deck["source"] = "source/" + src.name
+    deck["source"] = source_rel
     deck["step_mode"] = True
     deck["slide_audio"] = True
     store.save_deck(deck)
     return jsonify({"ok": True, "deck": {"id": deck["id"], "name": deck["name"],
-                                        "slides": len(deck["slides"])}})
+                                        "slides": len(deck["slides"]),
+                                        "warnings": (deck.get("warnings") or [])[:5],
+                                        "warning_count": len(deck.get("warnings") or [])}})
+
+
+def _import_deck_as_png(deck_id: str, name: str, src: Path, folder: Path,
+                        base_deck: dict | None = None, source_rel: str | None = None):
+    """PowerPoint COM으로 슬라이드를 PNG로 내보내 덱을 만든다(png 슬라이드 + 원래 소리·메모 유지)."""
+    png_dir = folder / "images"
+    png_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = folder / "png_export"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    res = powerpoint.export_png(src, tmp_dir, width=1920)
+    if not res.get("ok"):
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return None, res.get("error") or "PowerPoint로 그림을 만들지 못했습니다."
+    files = sorted(Path(p) for p in res.get("files") or [])
+    pngs = []
+    for i, p in enumerate(files, 1):
+        target = png_dir / f"png{i:03d}.png"
+        try:
+            shutil.copyfile(p, target)
+            pngs.append(target)
+        except Exception:
+            continue
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    if not pngs:
+        return None, "PowerPoint가 슬라이드 그림을 만들지 못했습니다."
+    w = int((base_deck or {}).get("width") or 12192000)
+    h = int((base_deck or {}).get("height") or 6858000)
+    if source_rel is None:
+        source_rel = (base_deck or {}).get("source") or ""
+    deck = pptx_model.import_pptx_png(deck_id, name, source_rel, pngs, base_deck=base_deck,
+                                      width=w, height=h)
+    if base_deck:
+        deck["warnings"] = []
+    return deck, ""
+
+
+@APP.post("/api/pptx/<deck_id>/render-png")
+def api_pptx_render_png(deck_id):
+    """이미 등록한 PPT를 PowerPoint로 PNG 슬라이드로 다시 가져온다(깨짐 0%)."""
+    deck = store.load_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "PPT를 찾지 못했습니다."}), 404
+    src_rel = deck.get("source") or ""
+    if not src_rel:
+        return jsonify({"ok": False, "error": "원본 pptx 파일이 없어 다시 가져올 수 없습니다. 파일을 새로 등록해 주세요."}), 400
+    folder = store.deck_path(deck_id)
+    src = folder / src_rel
+    if not src.exists():
+        return jsonify({"ok": False, "error": "원본 pptx 파일을 찾지 못했습니다. 파일을 새로 등록해 주세요."}), 400
+    new_deck, err = _import_deck_as_png(deck_id, deck.get("name") or src.name, src, folder,
+                                        base_deck=deck, source_rel=src_rel)
+    if new_deck is None:
+        return jsonify({"ok": False, "error": err}), 400
+    new_deck["name"] = deck.get("name") or src.name
+    store.save_deck(new_deck)
+    st = HUB.state["slide"]
+    if st.get("deck_id") == deck_id and st.get("slide"):
+        idx = min(int(st.get("index") or 0), len(new_deck["slides"]) - 1)
+        payload = _slide_payload(new_deck, idx, 0)
+        HUB.mutate(lambda s: s.__setitem__("slide", payload))
+    return jsonify({"ok": True, "deck": {"id": deck_id, "name": new_deck["name"],
+                                        "slides": len(new_deck["slides"])}})
 
 
 @APP.get("/api/pptx/<deck_id>")

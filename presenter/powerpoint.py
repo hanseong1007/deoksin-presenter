@@ -266,3 +266,94 @@ def open_show(deck: dict, monitor: int = 1) -> dict:
 def command(cmd: str) -> dict:
     res = _call(_command, cmd)
     return res
+
+
+# ------------------------------------------------- PowerPoint → PNG 슬라이드
+
+def _export_png(src_path: str, out_dir: str, width: int, height: int) -> dict:
+    """PowerPoint COM으로 각 슬라이드를 고화질 PNG로 내보낸다(깨짐 0% 보조 경로)."""
+    import win32com.client as win32
+
+    os.makedirs(out_dir, exist_ok=True)
+    app = None
+    created = False
+    try:
+        app = win32.GetActiveObject("PowerPoint.Application")
+    except Exception:
+        try:
+            app = win32.DispatchEx("PowerPoint.Application")
+            created = True
+        except Exception:
+            app = win32.Dispatch("PowerPoint.Application")
+            created = True
+    try:
+        try:
+            app.Visible = True
+        except Exception:
+            pass
+        pres = None
+        try:
+            pres = app.Presentations.Open(src_path, ReadOnly=True, Untitled=False, WithWindow=False)
+        except Exception:
+            pres = app.Presentations.Open(src_path, ReadOnly=True, Untitled=False, WithWindow=True)
+        files = []
+        try:
+            count = int(pres.Slides.Count)
+            for i in range(1, count + 1):
+                slide = pres.Slides.Item(i)
+                out = os.path.join(out_dir, "slide%03d.png" % i)
+                slide.Export(out, "PNG", int(width), int(height))
+                if os.path.exists(out):
+                    files.append(out)
+            return {"ok": True, "files": files, "width": int(width), "height": int(height)}
+        finally:
+            try:
+                pres.Close()
+            except Exception:
+                pass
+    finally:
+        try:
+            if created and app is not None and int(app.Presentations.Count) == 0:
+                app.Quit()
+        except Exception:
+            pass
+
+
+def export_png(src, out_dir, width: int = 1920) -> dict:
+    """Windows PowerPoint COM으로 슬라이드를 PNG 그림으로 내보낸다.
+
+    반환: {"ok": True, "files": [png 경로…]} 또는 {"ok": False, "error": "…"}
+    PowerPoint가 없거나 Windows가 아니면 친절한 오류를 돌려준다.
+    """
+    from pathlib import Path
+
+    src = Path(src)
+    out_dir = Path(out_dir)
+    if os.name != "nt":
+        return {"ok": False,
+                "error": "PowerPoint PNG 가져오기는 Windows와 Microsoft PowerPoint에서만 쓸 수 있습니다."}
+    st = status()
+    if not st.get("available"):
+        return {"ok": False, "error": st.get("message") or "PowerPoint를 사용할 수 없습니다."}
+    if not src.exists():
+        return {"ok": False, "error": "원본 pptx 파일을 찾지 못했습니다."}
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"그림 저장 폴더를 만들지 못했습니다: {exc}"}
+    # 슬라이드 비율에 맞춘 높이 (1920 × 비율)
+    try:
+        from pptx import Presentation
+        prs = Presentation(str(src))
+        ratio = float(prs.slide_height or 6858000) / float(prs.slide_width or 12192000)
+    except Exception:
+        ratio = 9.0 / 16.0
+    height = max(240, int(round(width * ratio / 2.0)) * 2)
+    res = _call(_export_png, str(src), str(out_dir), int(width), int(height), timeout=240)
+    if not res or not res.get("ok"):
+        return res or {"ok": False, "error": "PowerPoint 응답이 없습니다."}
+    files = [p for p in res.get("files", []) if p and os.path.exists(p)]
+    res["files"] = files
+    if not files:
+        return {"ok": False, "error": "PowerPoint가 슬라이드 그림을 만들지 못했습니다."}
+    return res

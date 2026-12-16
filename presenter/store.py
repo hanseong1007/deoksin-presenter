@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 APP_NAME = "DeoksinPresenter"
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 _LOCK = threading.RLock()
 _LIB = None

@@ -53,6 +53,14 @@ body.windowed{cursor:default}
   margin-bottom:calc(6px * var(--s));white-space:pre-wrap;
 }
 .lines{display:flex;flex-direction:column;gap:calc(6px * var(--s))}
+.stanza{
+  display:none;align-self:center;font-size:calc(26px * var(--s));font-weight:800;letter-spacing:.04em;
+  color:#0b1020;background:linear-gradient(180deg,#ffd166,#ffb52e);
+  padding:calc(3px * var(--s)) calc(18px * var(--s));border-radius:999px;
+  text-shadow:none;box-shadow:0 calc(3px * var(--s)) calc(12px * var(--s)) rgba(0,0,0,.35);
+  margin-bottom:calc(4px * var(--s));
+}
+.stanza.on{display:block}
 .lines .ln{
   font-size:calc(var(--fs,64) * 2px * var(--s));
   font-weight:var(--fw,800);
@@ -131,7 +139,7 @@ body.windowed{cursor:default}
 body{cursor:default}
 body.fs{cursor:none}
 body:not(.fs) #hintBadge{display:none !important}
-#textLayer.blank .ttl,#textLayer.blank .lines,#textLayer.blank .ftr{visibility:hidden}
+#textLayer.blank .ttl,#textLayer.blank .lines,#textLayer.blank .ftr,#textLayer.blank .stanza{visibility:hidden}
 #ytLayer{position:relative}
 #videoLayer,#ytLayer{width:100%;height:100%}
 #slideBox .slideRender{position:absolute;inset:0}
