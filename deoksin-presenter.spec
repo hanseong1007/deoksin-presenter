@@ -7,7 +7,8 @@ binaries = []
 hiddenimports = []
 
 for pkg in ("pptx", "yt_dlp", "qrcode", "PIL", "flask", "jinja2", "werkzeug",
-            "requests", "urllib3", "certifi", "charset_normalizer", "idna"):
+            "requests", "urllib3", "certifi", "charset_normalizer", "idna",
+            "imageio_ffmpeg"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -17,7 +18,7 @@ for pkg in ("pptx", "yt_dlp", "qrcode", "PIL", "flask", "jinja2", "werkzeug",
         pass
 
 hiddenimports += ["presenter", "presenter.store", "presenter.pptx_model",
-                  "presenter.youtube", "presenter.powerpoint"]
+                  "presenter.youtube", "presenter.powerpoint", "presenter.video"]
 
 for pkg in ("win32com", "win32com.client", "pythoncom", "pywintypes", "win32api"):
     try:
@@ -55,7 +56,7 @@ exe = EXE(
     upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

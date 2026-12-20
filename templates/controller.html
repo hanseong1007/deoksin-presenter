@@ -293,7 +293,7 @@
     <div class="panel" data-panel="video">
       <div class="panelhead">
         <h2>동영상</h2>
-        <div class="hint">MP4·WebM·MOV 파일을 등록해 재생합니다.</div>
+        <div class="hint">MP4·WebM·MOV 파일을 등록해 재생합니다. H.265(HEVC) 영상은 H.264로 자동 변환해 재생합니다.</div>
         <div class="grow"></div>
         <label class="btn primary file">🎞️ 동영상 올리기<input type="file" id="videoFile" accept="video/*" multiple hidden></label>
       </div>
@@ -302,6 +302,7 @@
           <button class="pbtn play" id="videoToggle">▶</button>
           <div style="min-width:0;flex:1">
             <div class="ptitle" id="videoNow">선택한 동영상 없음</div>
+            <div class="small" id="videoStatus" style="margin:-2px 0 4px;color:#ffb454"></div>
             <div class="seek"><span class="time" id="videoCur">0:00</span><input type="range" id="videoSeek" min="0" max="1000" value="0"><span class="time" id="videoDur">0:00</span></div>
           </div>
           <div class="row" style="gap:8px">

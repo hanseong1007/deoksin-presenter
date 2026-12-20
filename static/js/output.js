@@ -21,6 +21,16 @@
   let ytFallbackBusy = false;
   let audioFade = null;
   let lastAudioVol = null;
+  const videoNotice = $('videoNotice');
+  let codecCheckedUrl = '';
+  let videoLoadAt = 0;
+  let forcedMuted = false;
+  let shutdownSeen = false;
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
 
   function setScale() {
     document.documentElement.style.setProperty('--s', (window.innerHeight / 1080).toFixed(4));
@@ -163,20 +173,103 @@
   }
 
   // ------------------------------------------------------------ 영상/소리
+  function showVideoNotice(html) {
+    if (!videoNotice) return;
+    if (videoNotice.dataset.html !== html) {
+      videoNotice.dataset.html = html;
+      videoNotice.innerHTML = html;
+    }
+    videoNotice.classList.add('on');
+  }
+  function hideVideoNotice() {
+    if (!videoNotice) return;
+    videoNotice.classList.remove('on');
+    videoNotice.dataset.html = '';
+  }
+  // 변환 중·재생 오류·화면 없는 코덱(소리만 나옴)을 검은 화면 대신 글로 알려 준다
+  function paintVideoNotice() {
+    if (!S) { hideVideoNotice(); return; }
+    const v = S.video || {};
+    if (S.screen !== 'video' || !v.url) { hideVideoNotice(); return; }
+    if (v.converting) {
+      const pct = v.convert_pct || 0;
+      showVideoNotice('<div class="vicon">🎞️</div><div>지원하지 않는 코덱(H.265 등) 영상을<br><b>H.264(MP4)</b>로 변환하고 있습니다…</div>' +
+        '<div class="vsub">잠시만 기다려 주세요' + (pct > 0 ? ' · ' + pct + '%' : '') + '</div>');
+      return;
+    }
+    if (v.error) {
+      showVideoNotice('<div class="vicon">⚠️</div><div>' + escapeHtml(v.error) + '</div>');
+      return;
+    }
+    if (videoEl.videoWidth > 0) { hideVideoNotice(); return; }
+    if (codecCheckedUrl === v.url) {
+      showVideoNotice('<div class="vicon">🎞️</div><div>영상 화면을 표시할 수 없는 코덱입니다.<br>H.264(MP4)로 변환을 준비하고 있습니다…</div>');
+    } else {
+      hideVideoNotice();
+    }
+  }
+
+  function showMuteNote() {
+    const n = $('muteNote');
+    if (n && !PREVIEW) n.classList.add('on');
+  }
+
+  function failVideo() {
+    const v = (S && S.video) || {};
+    if (!S || S.screen !== 'video' || !v.url) return;
+    const code = (videoEl.error && videoEl.error.code) || 0;
+    if (codecCheckedUrl !== v.url) {
+      codecCheckedUrl = v.url;
+      if (!PREVIEW) send('video.codec_check', { url: v.url, video_width: 0, error_code: code });
+      showVideoNotice('<div class="vicon">⚠️</div><div>이 동영상을 재생하지 못했습니다.<br>코덱을 확인하고 있습니다…</div>');
+    }
+  }
+
+  // 재생은 되는데 화면이 검정이면 videoWidth가 0이다(H.265/HEVC 등) → 서버에 변환 요청
+  function checkVideoFrame() {
+    if (!S || S.screen !== 'video') return;
+    const v = S.video || {};
+    if (!v.url || v.converting || v.error) return;
+    if (videoEl.dataset.url !== v.url) return;
+    if (videoEl.videoWidth > 0) {
+      if (codecCheckedUrl === v.url) codecCheckedUrl = '';
+      hideVideoNotice();
+      return;
+    }
+    paintVideoNotice();
+    if (videoEl.readyState >= 2 && !videoEl.error && codecCheckedUrl !== v.url &&
+        Date.now() - videoLoadAt > 1500) {
+      codecCheckedUrl = v.url;
+      if (!PREVIEW) send('video.codec_check', { url: v.url, video_width: 0 });
+      showVideoNotice('<div class="vicon">🎞️</div><div>영상 화면을 표시할 수 없는 코덱입니다.<br>H.264(MP4)로 변환을 준비하고 있습니다…</div>');
+    }
+  }
+  setInterval(checkVideoFrame, 700);
+
   function syncVideo(v) {
     if (!v || !v.url) {
       if (videoEl.dataset.url) {
         videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); videoEl.dataset.url = '';
       }
+      hideVideoNotice();
+      return;
+    }
+    if (v.converting) {  // 변환 중에는 재생 안 되는 원본을 불러오지 않고 안내를 보여 준다
+      if (!videoEl.paused) videoEl.pause();
+      paintVideoNotice();
       return;
     }
     if (videoEl.dataset.url !== v.url) {
       videoEl.dataset.url = v.url;
       videoEl.src = v.url;
       videoEl.load();
+      videoLoadAt = Date.now();
+      codecCheckedUrl = '';
+      forcedMuted = false;
+      const mn = $('muteNote'); if (mn) mn.classList.remove('on');
     }
     videoEl.volume = v.volume == null ? 0.9 : v.volume;
-    videoEl.muted = PREVIEW ? true : !!v.muted;
+    videoEl.muted = PREVIEW ? true : (!!v.muted || forcedMuted);
     videoEl.loop = !!v.repeat;
     if (videoEl.dataset.seekId !== String(v.seek_id)) {
       videoEl.dataset.seekId = String(v.seek_id);
@@ -186,13 +279,30 @@
     }
     if (S.screen !== 'video') {
       if (!videoEl.paused) videoEl.pause();
+      paintVideoNotice();
       return;
     }
     if (v.playing && videoEl.paused) {
-      videoEl.play().catch(() => needTap());
+      if (videoEl.error) {
+        failVideo();
+      } else {
+        const pr = videoEl.play();
+        if (pr && pr.catch) pr.catch((err) => {
+          // 자동재생 정책으로 소리 있는 재생이 막히면 음소거로라도 화면을 먼저 띄운다
+          if (!PREVIEW && err && err.name === 'NotAllowedError' && !videoEl.muted) {
+            forcedMuted = true;
+            videoEl.muted = true;
+            videoEl.play().catch(() => needTap());
+            showMuteNote();
+          } else if (!err || err.name !== 'AbortError') {
+            needTap();
+          }
+        });
+      }
     } else if (!v.playing && !videoEl.paused) {
       videoEl.pause();
     }
+    paintVideoNotice();
   }
 
   function fadeAudio(to, ms, done) {
@@ -384,10 +494,25 @@
   }
 
   // ------------------------------------------------------------ 전체 상태
+  function doShutdownClose() {
+    if (shutdownSeen) return;
+    shutdownSeen = true;
+    try { if (sse) sse.close(); } catch (e) {}
+    stopPolling();
+    try { window.close(); } catch (e) {}
+    setTimeout(() => {
+      const ov = $('shutdownOverlay');
+      if (ov) ov.classList.add('on');
+    }, 900);
+  }
+
   function apply(state) {
     S = state;
+    if (state && state.shutdown) {
+      doShutdownClose();
+      return;
+    }
     const screen = state.screen;
-    $('connBadge').classList.remove('on');
 
     // 대기화면 문구
     const sb = state.standby || {};
@@ -449,17 +574,72 @@
   }
 
   // ------------------------------------------------------------ 서버 연결
+  // SSE가 끊겨도 1.2초 폴링으로 상태를 계속 받아 화면이 멈추지 않게 한다.
+  // 4초 넘게 상태를 못 받을 때만 "연결 대기" 배지를 띄운다.
+  let sse = null;
+  let sseHealthy = false;
+  let lastAlive = Date.now();
+  let lastReconnect = Date.now();
+  let pollTimer = null;
+
+  function setConnBadge(on) {
+    const b = $('connBadge');
+    if (b) b.classList.toggle('on', !!on);
+  }
+  function markAlive() {
+    lastAlive = Date.now();
+    setConnBadge(false);
+  }
+  async function pollState() {
+    try {
+      const r = await fetch('/api/state', { cache: 'no-store' });
+      if (!r.ok) return;
+      const st = await r.json();
+      markAlive();
+      if (st && st.shutdown) { doShutdownClose(); return; }
+      if (st && (!S || (st.rev || 0) >= (S.rev || 0))) apply(st);
+    } catch (e) {}
+  }
+  function startPolling() {
+    if (pollTimer) return;
+    pollState();
+    pollTimer = setInterval(pollState, 1200);
+  }
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
   function connect() {
-    const es = new EventSource('/api/events?role=' + (PREVIEW ? 'preview' : 'output'));
-    es.onmessage = (ev) => {
+    try { if (sse) sse.close(); } catch (e) {}
+    sse = new EventSource('/api/events?role=' + (PREVIEW ? 'preview' : 'output'));
+    sse.onopen = () => { sseHealthy = true; markAlive(); };
+    sse.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'state') { apply(msg.state); }
+        if (msg.type === 'state') {
+          sseHealthy = true;
+          markAlive();
+          stopPolling();
+          apply(msg.state);
+        }
       } catch (e) {}
     };
-    es.onerror = () => { $('connBadge').classList.add('on'); };
+    sse.onerror = () => {
+      sseHealthy = false;
+      startPolling();  // 연결이 끊겨도 폴링으로 계속 받아온다
+    };
   }
   connect();
+  setInterval(() => {
+    const age = Date.now() - lastAlive;
+    if (age > 4000) {
+      setConnBadge(true);
+      startPolling();
+    }
+    if (!sseHealthy && !shutdownSeen && Date.now() - lastReconnect > 8000) {
+      lastReconnect = Date.now();
+      connect();
+    }
+  }, 1000);
 
   // ------------------------------------------------------------ 진행 상황 알림
   let lastPost = 0;
@@ -490,6 +670,17 @@
   videoEl.addEventListener('ended', () => {
     if (videoEl.loop) return;
     send('video.pause');
+  });
+  videoEl.addEventListener('loadedmetadata', () => checkVideoFrame());
+  videoEl.addEventListener('loadeddata', () => checkVideoFrame());
+  videoEl.addEventListener('resize', () => checkVideoFrame());
+  videoEl.addEventListener('error', () => { failVideo(); });
+  document.addEventListener('pointerdown', () => {
+    if (!forcedMuted) return;
+    forcedMuted = false;
+    const mn = $('muteNote'); if (mn) mn.classList.remove('on');
+    videoEl.muted = !!(S && S.video && S.video.muted);
+    if (S && S.screen === 'video' && S.video && S.video.playing) videoEl.play().catch(() => {});
   });
   ytEl.addEventListener('playing', () => { hideYtPoster(); });
   ytEl.addEventListener('canplay', () => {

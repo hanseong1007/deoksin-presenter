@@ -11,6 +11,7 @@
   let viewStep = 0, PP = null;
   let currentImage = null;
   let styleTimer = null;
+  let lastVideoConverting = false;
 
   // ------------------------------------------------------------ 공통
   async function api(path, opts) {
@@ -113,7 +114,16 @@
     if (!audioDragging && a.duration) $('audioSeek').value = Math.round(((a.time || 0) / a.duration) * 1000);
 
     const v = s.video || {};
-    $('videoNow').textContent = v.name || '선택한 동영상 없음';
+    $('videoNow').textContent = v.name ? v.name + (v.converting ? ' — H.264로 변환 중…' : '') : '선택한 동영상 없음';
+    $('videoStatus').textContent = v.converting
+      ? ('🎞️ H.265 등 지원하지 않는 영상을 H.264로 바꾸는 중' + (v.convert_pct ? ' (' + v.convert_pct + '%)' : ' — 잠시만 기다려 주세요'))
+      : (v.error ? ('⚠️ ' + v.error) : '');
+    $('videoStatus').style.color = v.error ? '#ff8a8a' : '#ffb454';
+    if (lastVideoConverting && !v.converting) {
+      if (v.error) toast(v.error, 'err');
+      else toast('동영상을 H.264로 변환해 재생했습니다.', 'ok');
+    }
+    lastVideoConverting = !!v.converting;
     $('videoToggle').textContent = v.playing ? '⏸' : '▶';
     $('videoVol').value = Math.round((v.volume == null ? 0.9 : v.volume) * 100);
     $('videoRepeat').checked = !!v.repeat;
@@ -780,13 +790,20 @@
     if (!files || !files.length) return;
     const fd = new FormData();
     for (const f of files) fd.append('file', f);
-    toast(files.length + '개 파일을 올리는 중...');
+    toast(kind === 'video'
+      ? files.length + '개 동영상을 올리는 중... (H.265는 H.264로 자동 변환되어 시간이 걸릴 수 있습니다)'
+      : files.length + '개 파일을 올리는 중...');
     try {
       const r = await fetch('/api/upload?kind=' + kind, { method: 'POST', body: fd }).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || '업로드 실패');
       await loadLibrary();
       if (done) done(r.items);
-      toast(files.length + '개 파일을 등록했습니다.', 'ok');
+      if (kind === 'video' && r.converted) {
+        toast('H.265 영상 ' + r.converted + '개를 H.264로 변환해 등록했습니다.', 'ok');
+      } else {
+        toast(files.length + '개 파일을 등록했습니다.', 'ok');
+      }
+      (r.warnings || []).forEach((w) => toast('⚠ ' + w, 'err'));
     } catch (e) { toast('업로드 실패: ' + e.message, 'err'); }
   }
 
@@ -865,7 +882,9 @@
       const card = document.createElement('div');
       card.className = 'pcard';
       card.style.padding = '10px';
-      card.innerHTML = '<div class="pname">🎞️ ' + escapeHtml(it.name) + '</div>' +
+      const tag = it.converted ? ' · <span style="color:#7fe0a0">H.264 변환됨</span>'
+        : (it.needs_convert || it.warning ? ' · <span style="color:#ffb454">⚠ H.265 변환 필요</span>' : '');
+      card.innerHTML = '<div class="pname">🎞️ ' + escapeHtml(it.name) + tag + '</div>' +
         '<div class="prow" style="margin-top:8px"><button class="btn small primary" data-a="play">▶ 재생</button>' +
         '<button class="btn small danger" data-a="del">삭제</button></div>';
       card.querySelector('[data-a="play"]').addEventListener('click', () =>
@@ -1244,6 +1263,17 @@
   }
   window.addEventListener('resize', () => setTimeout(fitCanvas, 50));
   setInterval(() => { if (curTab === 'ppt') fitCanvas(); }, 1500);
+
+  // 컨트롤러 창을 닫으면 서버에 알려 송출창·프로그램도 함께 종료되게 한다.
+  // (새로고침은 곧바로 SSE가 다시 붙어 서버가 종료 예약을 취소한다)
+  window.addEventListener('pagehide', () => {
+    const body = JSON.stringify({ action: 'app.controller_closed' });
+    try {
+      const blob = new Blob([body], { type: 'application/json' });
+      if (navigator.sendBeacon && navigator.sendBeacon('/api/do', blob)) return;
+    } catch (e) {}
+    try { fetch('/api/do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, keepalive: true }).catch(() => {}); } catch (e) {}
+  });
 
   // 🎼 악보→PPT 패널이 덱을 등록하면 PPT 탭에서 바로 연다
   window.presenterDecksChanged = async function (id) {

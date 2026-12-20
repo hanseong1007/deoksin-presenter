@@ -42,6 +42,7 @@
   <!-- 동영상 -->
   <div class="layer" id="videoLayer">
     <video id="videoEl" playsinline preload="auto"></video>
+    <div id="videoNotice"></div>
   </div>
 
   <!-- 유튜브 -->
@@ -69,8 +70,10 @@
   <div class="layer" id="blackLayer"></div>
 
   <div id="tapHint"><div class="tapbox"><div class="tapicon">🔊</div><div>화면을 한 번 누르면 소리가 켜집니다</div></div></div>
-  <div id="connBadge">송출 서버 연결 끊김 — 잠시만 기다려 주세요</div>
+  <div id="muteNote">🔇 소리를 켜려면 화면을 한 번 누르세요</div>
+  <div id="connBadge">송출 서버 연결 대기 중 — 잠시만 기다려 주세요</div>
   <div id="hintBadge">F 전체화면 · Esc 창모드</div>
+  <div id="shutdownOverlay"><div>프로그램이 종료되었습니다.<br>이 창은 닫아도 됩니다.</div></div>
 
   <audio id="audioEl" preload="auto"></audio>
   <audio id="slideAudio" preload="auto"></audio>

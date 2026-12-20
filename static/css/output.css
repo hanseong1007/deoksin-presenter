@@ -164,3 +164,28 @@ body:not(.fs) #hintBadge{display:none !important}
 .ppticon{font-size:calc(74px * var(--s))}
 .ppttitle{font-size:calc(34px * var(--s));font-weight:800;color:#eaf1ff}
 .pptsub{font-size:calc(20px * var(--s));color:#93a6c6;line-height:1.6}
+
+/* 동영상 안내 (H.265 변환 중·재생 오류) */
+#videoNotice{
+  position:absolute;inset:0;z-index:5;display:none;align-items:center;justify-content:center;
+  flex-direction:column;gap:calc(14px * var(--s));text-align:center;padding:calc(40px * var(--s));
+  background:rgba(5,8,15,.88);color:#e8eefc;font-size:calc(26px * var(--s));line-height:1.55;
+}
+#videoNotice.on{display:flex}
+#videoNotice .vicon{font-size:calc(58px * var(--s))}
+#videoNotice .vsub{font-size:calc(19px * var(--s));color:#93a6c6}
+
+/* 소리 자동재생이 막혔을 때 (화면은 음소거로라도 먼저 나온다) */
+#muteNote{
+  position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:95;display:none;
+  font-size:12px;color:#ffe2a8;background:rgba(8,12,22,.85);
+  border:1px solid rgba(255,194,71,.45);padding:6px 14px;border-radius:20px;
+}
+#muteNote.on{display:block}
+
+/* 프로그램 종료 안내 (송출창이 스스로 닫히지 못한 경우) */
+#shutdownOverlay{
+  position:fixed;inset:0;z-index:120;display:none;align-items:center;justify-content:center;
+  background:#05080f;color:#cbd8ef;font-size:calc(28px * var(--s));text-align:center;line-height:1.6;
+}
+#shutdownOverlay.on{display:flex}

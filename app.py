@@ -22,9 +22,65 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlparse
 
-import qrcode
-import requests
-from flask import (Flask, Response, abort, jsonify, render_template, request,
+
+# --------------------------------------------------------------- 콘솔 없이 실행
+# PyInstaller --windowed(콘솔 창 없음)로 빌드하면 sys.stdout/sys.stderr가 None이 된다.
+# 그대로 두면 print()·Werkzeug 로깅·yt-dlp 출력에서 예외가 날 수 있어
+# 파일 로그(data_dir/presenter.log)로 연결해 둔다.
+def _log_dir() -> Path:
+    env = os.environ.get("PRESENTER_DATA")
+    if env:
+        return Path(env)
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        return Path(os.environ.get("APPDATA") or str(Path.home())) / "DeoksinPresenter"
+    return Path(__file__).resolve().parent / "data"
+
+
+def _ensure_stdio(log_file_holder: list | None = None):
+    """stdout/stderr가 없으면(null) 로그 파일로 대체한다. 없으면 아무 일도 하지 않는다."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return None
+    stream = None
+    try:
+        d = _log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        log_path = d / "presenter.log"
+        try:  # 로그가 너무 커지면 한 번 비운다
+            if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
+                log_path.replace(d / "presenter.old.log")
+        except Exception:
+            pass
+        stream = open(log_path, "a", encoding="utf-8", errors="replace", buffering=1)
+        if stream is not None:
+            stream.write(f"\n===== 덕신예배송출기 시작 {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+    except Exception:
+        try:
+            stream = open(os.devnull, "w", encoding="utf-8")
+        except Exception:
+            import io
+            stream = io.StringIO()
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+    if log_file_holder is not None:
+        log_file_holder.append(stream)
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    return stream
+
+
+_STDIO_LOG: list = []
+_ensure_stdio(_STDIO_LOG)
+
+import qrcode  # noqa: E402
+import requests  # noqa: E402
+from flask import (Flask, Response, abort, jsonify, render_template, request,  # noqa: E402
                    send_file, stream_with_context)
 
 if getattr(sys, "frozen", False):
@@ -34,6 +90,7 @@ else:
 sys.path.insert(0, str(BASE_DIR))
 
 from presenter import powerpoint, pptx_model, score_pptx, store, youtube  # noqa: E402
+from presenter import video as video_tools  # noqa: E402
 
 APP = Flask(__name__, static_folder=str(BASE_DIR / "static"),
             template_folder=str(BASE_DIR / "templates"))
@@ -54,7 +111,8 @@ def _text_state():
 
 def _video_state():
     return {"url": "", "name": "", "playing": False, "volume": 0.9, "muted": False,
-            "repeat": False, "seek": 0.0, "seek_id": 0, "duration": 0, "time": 0.0}
+            "repeat": False, "seek": 0.0, "seek_id": 0, "duration": 0, "time": 0.0,
+            "converting": False, "convert_pct": 0, "error": "", "codec": ""}
 
 
 def _audio_state():
@@ -87,6 +145,7 @@ def initial_state(port: int) -> dict:
         "clients": {},
         "server": {"port": port, "version": store.VERSION},
         "message": "",
+        "shutdown": False,
     }
 
 
@@ -122,6 +181,158 @@ PORT = 8765
 STREAM_TOKENS: dict[str, dict] = {}
 TOKENS_LOCK = threading.Lock()
 HUB = Hub(initial_state(PORT))
+
+# --------------------------------------------------------------- 종료 관리
+SERVER = None            # main()이 띄우는 HTTP 서버
+AUTO_EXIT = False        # main()에서만 True (테스트의 make_server는 서버를 유지한다)
+EXIT_HOOK = None         # 테스트용 종료 가로채기
+SHUTDOWN_GRACE = 3.0     # 컨트롤러 창이 닫힌 뒤 정말 종료하기까지 기다리는 시간(초)
+_SHUTDOWN_TIMER = None
+_SHUTDOWN_LOCK = threading.Lock()
+_SHUTTING_DOWN = threading.Event()
+
+
+def _cancel_shutdown():
+    global _SHUTDOWN_TIMER
+    with _SHUTDOWN_LOCK:
+        t = _SHUTDOWN_TIMER
+        _SHUTDOWN_TIMER = None
+    if t is not None:
+        try:
+            t.cancel()
+        except Exception:
+            pass
+
+
+def _schedule_shutdown(reason: str = ""):
+    """컨트롤러 창이 닫혔을 때 잠시 뒤 프로그램·송출창을 종료한다 (새로고침이면 취소됨)."""
+    if not AUTO_EXIT or _SHUTTING_DOWN.is_set():
+        return
+    global _SHUTDOWN_TIMER
+    with _SHUTDOWN_LOCK:
+        if _SHUTDOWN_TIMER is not None:
+            return
+        t = threading.Timer(SHUTDOWN_GRACE, _do_shutdown, args=(reason,))
+        t.daemon = True
+        _SHUTDOWN_TIMER = t
+        t.start()
+
+
+def _do_shutdown(reason: str = ""):
+    """송출창에 종료를 알려 창을 닫게 하고, 서버·프로세스를 끝낸다."""
+    global _SHUTDOWN_TIMER
+    with _SHUTDOWN_LOCK:
+        _SHUTDOWN_TIMER = None
+    if _SHUTTING_DOWN.is_set():
+        return
+    if not AUTO_EXIT and EXIT_HOOK is None:
+        return
+    _SHUTTING_DOWN.set()
+    try:  # SSE state.shutdown=True → 송출창·리모컨이 스스로 창을 닫는다
+        HUB.mutate(lambda st: st.__setitem__("shutdown", True))
+    except Exception:
+        pass
+    time.sleep(0.7)
+    if EXIT_HOOK is not None:
+        try:
+            EXIT_HOOK(reason)
+        except Exception:
+            pass
+        return
+    try:
+        if SERVER is not None:
+            threading.Thread(target=SERVER.shutdown, daemon=True).start()
+    except Exception:
+        pass
+    time.sleep(0.3)
+    os._exit(0)
+
+
+# --------------------------------------------------------------- 동영상 변환
+_VIDEO_CONVERTING: set[str] = set()
+_VIDEO_CONVERT_LOCK = threading.Lock()
+
+
+def _video_src_from_url(url: str) -> Path | None:
+    u = unquote(url or "")
+    m = re.match(r"^/media/video/(.+)$", u)
+    if not m:
+        return None
+    return store.find_media("video", m.group(1))
+
+
+def _video_url_for(path: Path) -> str:
+    return f"/media/video/{path.name}"
+
+
+def _update_library_video_url(old_url: str, updates: dict) -> None:
+    try:
+        lib = store.load_library()
+        changed = False
+        for it in lib.get("video", []):
+            if it.get("url") == old_url:
+                it.update(updates)
+                changed = True
+        if changed:
+            store.save_library(lib)
+    except Exception:
+        pass
+
+
+def _start_video_convert(src: Path, name: str, orig_url: str) -> bool:
+    """백그라운드로 H.264 변환을 시작한다. 이미 진행 중이면 False."""
+    key = str(src)
+    with _VIDEO_CONVERT_LOCK:
+        if key in _VIDEO_CONVERTING:
+            return False
+        _VIDEO_CONVERTING.add(key)
+    info = video_tools.probe(src)
+
+    def progress(pct: float):
+        def fn(st):
+            v = st["video"]
+            if v.get("url") == orig_url and v.get("converting"):
+                v["convert_pct"] = int(round(max(0.0, min(1.0, pct)) * 100))
+        try:
+            HUB.mutate(fn)
+        except Exception:
+            pass
+
+    def worker():
+        dst = video_tools.converted_path(src)
+        ok, err = video_tools.convert_to_h264(src, dst, duration=info.get("duration") or 0,
+                                              on_progress=progress)
+        try:
+            if ok:
+                new_url = _video_url_for(dst)
+                _update_library_video_url(orig_url, {"url": new_url, "converted": True,
+                                                     "codec": "h264", "needs_convert": False,
+                                                     "warning": ""})
+
+                def fn(st):
+                    v = st["video"]
+                    if v.get("url") == orig_url:
+                        v.update({"url": new_url, "name": v.get("name") or name,
+                                  "playing": True, "converting": False, "convert_pct": 100,
+                                  "error": "", "codec": "avc1", "seek": 0.0,
+                                  "seek_id": int(v.get("seek_id") or 0) + 1,
+                                  "duration": 0, "time": 0.0})
+                        st["screen"] = "video"
+                        st["black"] = False
+                HUB.mutate(fn)
+            else:
+                def fn(st):
+                    v = st["video"]
+                    if v.get("url") == orig_url:
+                        v.update({"converting": False, "playing": False, "convert_pct": 0,
+                                  "error": f"영상을 H.264로 바꾸지 못했습니다: {err}"})
+                HUB.mutate(fn)
+        finally:
+            with _VIDEO_CONVERT_LOCK:
+                _VIDEO_CONVERTING.discard(key)
+
+    threading.Thread(target=worker, daemon=True, name="video-convert").start()
+    return True
 
 
 # --------------------------------------------------------------- 도우미
@@ -491,11 +702,75 @@ def apply_action(action: str, d: dict) -> dict:
 
     elif action == "video.load":
         v = HUB.state["video"]
-        v.update({"url": d.get("url", ""), "name": d.get("name", ""),
-                  "playing": bool(d.get("autoplay", True)), "seek": 0.0,
-                  "seek_id": v["seek_id"] + 1})
+        url = d.get("url", "")
+        name = d.get("name", "")
+        src = _video_src_from_url(url)
+        info = video_tools.probe(src) if src else {}
+        converting = False
+        error = ""
+        codec = (info.get("video") or "") if info else ""
+        if info and info.get("needs_convert"):
+            conv = video_tools.cached_converted(src)
+            if conv is not None:            # 이미 만들어 둔 H.264 변환본
+                url = _video_url_for(conv)
+                codec = "avc1"
+            elif video_tools.find_ffmpeg():  # 변환하며 재생 (같은 파일이 이미 변환 중이어도 그대로 기다린다)
+                _start_video_convert(src, name, url)
+                converting = True
+            else:
+                error = (f"이 영상은 {video_tools.codec_label(codec)} 코덱이라 이 PC 브라우저에서 "
+                         "화면이 나오지 않습니다. FFmpeg(변환 도구)가 없어 H.264로 바꿀 수 없습니다.")
+        v.update({"url": url, "name": name,
+                  "playing": False if (converting or error) else bool(d.get("autoplay", True)),
+                  "seek": 0.0, "seek_id": v["seek_id"] + 1,
+                  "converting": converting, "convert_pct": 0, "error": error, "codec": codec})
+        extra["video"] = {"converting": converting, "error": error, "codec": codec}
         set_screen("video")
         HUB.state["black"] = False
+    elif action == "video.codec_check":
+        # 송출창이 "재생은 되는데 videoWidth가 0"(화면이 까맣다)을 알려오면 여기서 변환·안내한다
+        v = HUB.state["video"]
+        url = (d.get("url") or "").strip() or v.get("url", "")
+        if not url or url != v.get("url") or v.get("converting"):
+            return extra
+        src = _video_src_from_url(url)
+        if not src:
+            return extra
+        info = video_tools.probe(src)
+        conv = video_tools.cached_converted(src)
+        if info.get("needs_convert") and conv is not None:
+            new_url = _video_url_for(conv)
+            _update_library_video_url(url, {"url": new_url, "converted": True,
+                                            "codec": "h264", "needs_convert": False, "warning": ""})
+            v.update({"url": new_url, "playing": True, "seek": 0.0,
+                      "seek_id": int(v.get("seek_id") or 0) + 1, "error": "", "codec": "avc1"})
+            extra["video"] = {"converted": True}
+        elif info.get("needs_convert") or not info.get("known"):
+            if video_tools.find_ffmpeg():
+                if _start_video_convert(src, v.get("name", ""), url):
+                    v.update({"converting": True, "convert_pct": 0, "playing": False,
+                              "error": "", "codec": info.get("video", "")})
+                    extra["video"] = {"converting": True}
+            else:
+                label = info.get("label") or "브라우저가 지원하지 않는 코덱"
+                v.update({"playing": False,
+                          "error": f"이 영상은 {label}이라 이 PC에서 화면이 나오지 않습니다. "
+                                   "H.264 MP4로 변환해 다시 올려 주세요."})
+        else:
+            v.update({"playing": False,
+                      "error": "영상 화면을 표시하지 못했습니다. 다른 플레이어에서 H.264 MP4로 "
+                               "저장한 뒤 다시 올려 주세요."})
+    elif action == "video.convert":
+        v = HUB.state["video"]
+        url = v.get("url", "")
+        src = _video_src_from_url(url)
+        if src and not v.get("converting"):
+            if video_tools.find_ffmpeg():
+                if _start_video_convert(src, v.get("name", ""), url):
+                    v.update({"converting": True, "convert_pct": 0, "playing": False, "error": ""})
+                    extra["video"] = {"converting": True}
+            else:
+                v.update({"error": "FFmpeg(변환 도구)가 없어 변환할 수 없습니다."})
     elif action == "video.toggle":
         HUB.state["video"]["playing"] = not HUB.state["video"]["playing"]
         set_screen("video")
@@ -686,6 +961,11 @@ def apply_action(action: str, d: dict) -> dict:
 
     elif action == "message":
         HUB.state["message"] = d.get("text", "")
+    elif action == "app.controller_closed":
+        # 컨트롤러 창을 닫았다는 알림(pagehide) — 잠시 뒤에도 없으면 프로그램 종료
+        _schedule_shutdown("controller_closed")
+    elif action == "app.shutdown":
+        threading.Timer(0.05, _do_shutdown, args=("manual",)).start()
     else:
         raise ValueError(f"알 수 없는 동작: {action}")
 
@@ -722,6 +1002,8 @@ def api_events():
 
     def gen():
         hub = HUB  # 연결이 끊길 때 다른 허브(테스트 등)에 영향을 주지 않도록 이 연결의 허브를 붙잡는다
+        if role == "controller":   # 컨트롤러가 다시 붙었다(새로고침 등) → 예약된 종료 취소
+            _cancel_shutdown()
         hub.bump(role, 1)
         last = -1
         try:
@@ -729,6 +1011,8 @@ def api_events():
             yield "retry: 1500\n\n"
             yield "data: " + json.dumps({"type": "state", "state": first}, ensure_ascii=False) + "\n\n"
             last = first["rev"]
+            if first.get("shutdown"):
+                return
             while True:
                 with hub.lock:
                     ok = hub.lock.wait_for(lambda: hub.state["rev"] != last, timeout=15)
@@ -740,12 +1024,18 @@ def api_events():
                     last = rev
                 if data is not None:
                     yield "data: " + json.dumps({"type": "state", "state": data}, ensure_ascii=False) + "\n\n"
+                    if data.get("shutdown"):
+                        break
                 else:
+                    if hub.state.get("shutdown"):
+                        break
                     yield ": ping\n\n"
         except GeneratorExit:
             pass
         finally:
             hub.bump(role, -1)
+            if role == "controller" and hub.clients.get("controller", 0) == 0:
+                _schedule_shutdown("controller_disconnected")
 
     return Response(stream_with_context(gen()), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
@@ -832,17 +1122,67 @@ def api_upload():
     lib = store.load_library()
     section = {"audio": "audio", "video": "video", "images": "images"}.get(folder, folder)
     added = []
+    converted_count = 0
+    warnings = []
     files = request.files.getlist("file") or request.files.getlist("files")
     for f in files:
         if not f or not f.filename:
             continue
         item = store.save_upload(folder, f.filename, f.stream)
+        if folder == "video":
+            # HEVC(H.265) 등 브라우저가 화면을 못 그리는 코덱이면 H.264로 자동 변환
+            src = store.media_dir("video") / item["file"]
+            info = video_tools.probe(src)
+            item["codec"] = info.get("video") or ""
+            if info.get("needs_convert"):
+                conv = video_tools.cached_converted(src)
+                if conv is None and video_tools.find_ffmpeg():
+                    ok, err = video_tools.convert_to_h264(src, None, duration=info.get("duration") or 0)
+                    if ok:
+                        conv = video_tools.converted_path(src)
+                    else:
+                        item["warning"] = f"{info.get('label') or '지원하지 않는'} 영상을 H.264로 바꾸지 못했습니다: {err}"
+                if conv is not None and conv.exists():
+                    item["orig_file"] = item["file"]
+                    item["file"] = conv.name
+                    item["codec"] = "avc1"
+                    item["converted"] = True
+                    item["needs_convert"] = False
+                    converted_count += 1
+                else:
+                    item["needs_convert"] = True
+                    item.setdefault("warning", f"{info.get('label') or '지원하지 않는'} 영상이라 이 PC에서 화면이 나오지 않습니다. FFmpeg(변환 도구)가 없어 자동 변환하지 못했습니다.")
+                if item.get("warning"):
+                    warnings.append(item["warning"])
         item["url"] = store.media_url(folder, item["file"])
         added.append(item)
     if added:
         lib.setdefault(section, []).extend(added)
         store.save_library(lib)
-    return jsonify({"ok": bool(added), "items": added})
+    return jsonify({"ok": bool(added), "items": added, "converted": converted_count,
+                    "warnings": warnings})
+
+
+_MEDIA_MIME = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".webm": "video/webm", ".mkv": "video/x-matroska", ".ogv": "video/ogg",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+}
+
+
+def _media_mimetype(path: Path) -> str | None:
+    return _MEDIA_MIME.get(path.suffix.lower())
+
+
+import mimetypes as _mimetypes  # noqa: E402
+for _ext, _mt in _MEDIA_MIME.items():
+    try:
+        _mimetypes.add_type(_mt, _ext)
+    except Exception:
+        pass
 
 
 @APP.get("/media/<kind>/<path:file>")
@@ -851,7 +1191,8 @@ def media(kind, file):
     p = store.find_media(folder, file)
     if not p:
         abort(404)
-    return send_file(p, conditional=True, max_age=0)
+    # Windows 레지스트리에 .mp4/.webm 연결이 없어도 항상 올바른 MIME으로 보낸다
+    return send_file(p, conditional=True, max_age=0, mimetype=_media_mimetype(p))
 
 
 @APP.get("/pptx/media/<deck_id>/<path:file>")
@@ -860,7 +1201,7 @@ def pptx_media(deck_id, file):
     p = (base / file).resolve()
     if base not in p.parents or not p.exists():
         abort(404)
-    return send_file(p, conditional=True, max_age=0)
+    return send_file(p, conditional=True, max_age=0, mimetype=_media_mimetype(p))
 
 
 @APP.get("/pptx/image/<deck_id>/<path:file>")
@@ -1191,12 +1532,14 @@ def _edge_candidates():
 
 
 def open_app_window(url: str):
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     for cand in _edge_candidates():
         if cand and os.path.exists(cand):
             try:
                 subprocess.Popen([cand, f"--app={url}", "--start-maximized",
                                   "--window-size=1500,950",
-                                  "--autoplay-policy=no-user-gesture-required"])
+                                  "--autoplay-policy=no-user-gesture-required"],
+                                 creationflags=no_window)
                 return True
             except Exception:
                 continue
@@ -1217,7 +1560,7 @@ def print_banner(url: str, remote_url: str, port: int):
     print(f"  · 핸드폰 리모컨 : {remote_url}")
     print(f"  · 데이터 폴더 : {store.data_dir()}")
     print(line)
-    print("  이 창을 닫으면 프로그램이 종료됩니다. (최소화해 두세요)")
+    print("  컨트롤러 창을 닫으면 송출창과 프로그램이 함께 종료됩니다.")
     print("  휴대폰이 접속되지 않으면 Windows 방화벽 허용(개인 네트워크)을 확인하세요.")
     print(line, flush=True)
 
@@ -1234,7 +1577,8 @@ def _existing_instance(base_port: int):
 
 
 def main():
-    global PORT, HUB
+    global PORT, HUB, SERVER, AUTO_EXIT
+    _ensure_stdio(_STDIO_LOG)
     try:  # Windows 콘솔에서 한글·이모지가 깨지지 않게
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -1257,12 +1601,20 @@ def main():
     url = f"http://127.0.0.1:{PORT}/"
     remote_url = _remote_url()
     print_banner(url, remote_url, PORT)
+    from werkzeug.serving import make_server
+    SERVER = make_server(args.host, PORT, APP, threaded=True)
+    AUTO_EXIT = True  # 컨트롤러 창을 닫으면 송출창도 닫고 프로세스 종료
     if not args.no_browser:
         threading.Timer(1.2, lambda: open_app_window(url)).start()
     try:
-        APP.run(host=args.host, port=PORT, threaded=True, debug=False, use_reloader=False)
+        SERVER.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        try:
+            SERVER.server_close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
