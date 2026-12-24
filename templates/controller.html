@@ -342,10 +342,12 @@
     <div class="panel" data-panel="ppt">
       <div class="panelhead">
         <h2>파워포인트</h2>
-        <div class="hint">.pptx를 등록하면 슬라이드를 불러옵니다. 글자·배경을 고치고 [저장]하면 다음에도 그대로 열립니다.</div>
+        <div class="hint">.pptx · .ppt(구형 PowerPoint, 자동 변환)를 등록하면 슬라이드를 불러옵니다. 4:3 파일은 16:9로 변환할 수 있고, 글자·배경을 고치고 [저장]하면 다음에도 그대로 열립니다.</div>
       </div>
+      <div id="aspectBanner" class="aspectbanner" style="display:none"></div>
       <div class="pptbar">
-        <label class="btn primary file">📂 PPTX 등록<input type="file" id="deckFile" accept=".pptx,.pptm" hidden></label>
+        <label class="btn primary file" id="deckFileBtn"><span id="deckFileLabel">📂 PPTX 등록</span><input type="file" id="deckFile" accept=".pptx,.pptm,.ppt" hidden></label>
+        <span class="pptnbusy" id="pptImportNote" style="display:none"></span>
         <button class="btn gold" id="btnScorePpt">🎼 악보→PPT</button>
         <button class="btn" id="btnDeckNew">＋ 새 발표</button>
         <select id="deckSelect"></select>
@@ -358,6 +360,12 @@
       <div class="pptbar" style="margin-top:6px">
         <label class="switch small"><input type="checkbox" id="stepMode" checked> 한 컷씩 등장 (클릭할 때마다 다음 줄)</label>
         <label class="switch small"><input type="checkbox" id="slideAudioChk" checked> 슬라이드 소리 재생</label>
+        <label class="switch small" title="4:3 비율의 PPT(.pptx/.ppt)를 불러오면 자동으로 16:9로 변환합니다."><input type="checkbox" id="auto16x9"> 4:3 불러오면 자동으로 16:9 변환</label>
+        <select id="auto16x9Mode" class="small" title="자동 변환 방식">
+          <option value="pad">비율 유지·배경 채움 (추천)</option>
+          <option value="stretch">가로 늘리기</option>
+          <option value="fill">폭 맞춤 확대</option>
+        </select>
         <label class="switch small" title="Windows PC에 Microsoft PowerPoint가 설치되어 있으면, PowerPoint가 직접 그린 PNG 슬라이드로 가져와 글자·도형·폰트가 100% 원본 그대로 나갑니다. (글자 편집은 안 되고, 한 컷씩 등장은 꺼집니다)"><input type="checkbox" id="deckPng"> 🖼 PowerPoint PNG로 깨짐 없이 가져오기</label>
         <button class="btn small" id="btnDeckPng" title="지금 불러온 PPT를 PowerPoint PNG 슬라이드로 다시 가져옵니다">🖼 PNG로 다시 가져오기</button>
         <span class="small muted" id="stepHint"></span>
@@ -680,6 +688,47 @@
 </div>
 
 <div class="toasts" id="toasts"></div>
+<!-- 4:3 → 16:9 변환 (미리보기·방식 선택) -->
+<div class="modal" id="convertModal" hidden>
+  <div class="cmodal">
+    <div class="cmhead">
+      <b>📐 4:3 → 16:9 변환</b>
+      <span class="small muted">방식을 고르면 아래에 바로 미리보기가 나옵니다.</span>
+      <span class="spacer"></span>
+      <button class="btn small" id="cmodalClose">닫기</button>
+    </div>
+    <div class="cmbody">
+      <div class="cmpreviewwrap">
+        <div class="small muted" id="cmPreviewLabel">16:9 미리보기</div>
+        <div class="cmpreview" id="cmPreview"></div>
+        <div class="small muted" id="cmHint"></div>
+      </div>
+      <div class="cmopts" id="cmOpts">
+        <label class="cmopt on" data-mode="pad">
+          <input type="radio" name="cmMode" value="pad" checked>
+          <div><b>비율 유지 · 배경 채움 <span class="cmrec">추천</span></b>
+            <span>4:3 내용을 비율 그대로 가운데에 놓고 좌우 여백은 배경색(배경 사진)으로 채웁니다. 글자·도형이 찌그러지지 않습니다.</span></div>
+        </label>
+        <label class="cmopt" data-mode="stretch">
+          <input type="radio" name="cmMode" value="stretch">
+          <div><b>가로 늘리기</b>
+            <span>슬라이드 전체를 가로로 16:9 폭까지 늘려 화면을 꽉 채웁니다. 도형·사진이 가로로 늘어나 보입니다(글자 크기는 유지).</span></div>
+        </label>
+        <label class="cmopt" data-mode="fill">
+          <input type="radio" name="cmMode" value="fill">
+          <div><b>폭 맞춤 확대</b>
+            <span>4:3 슬라이드를 16:9 폭에 맞춰 등비 확대합니다. 글자가 커지지만 위·아래가 잘릴 수 있습니다.</span></div>
+        </label>
+      </div>
+    </div>
+    <div class="cmfoot">
+      <span class="small muted">변환 후에도 [4:3 원본으로 되돌리기]가 가능하고, ⬇ .pptx 내보내기는 16:9 파일로 저장됩니다.</span>
+      <span class="spacer"></span>
+      <button class="btn" id="cmodalCancel">취소</button>
+      <button class="btn gold" id="cmodalApply">16:9로 변환</button>
+    </div>
+  </div>
+</div>
 <!-- 성경 역본 가져오기 미리보기 -->
 <div class="modal" id="bibleImportModal">
   <div class="backdrop" data-bclose></div>

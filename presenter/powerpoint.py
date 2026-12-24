@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+from pathlib import Path
 
 _CMDS: "queue.Queue" = queue.Queue()
 _CTX: dict = {}
@@ -357,3 +358,191 @@ def export_png(src, out_dir, width: int = 1920) -> dict:
     if not files:
         return {"ok": False, "error": "PowerPoint가 슬라이드 그림을 만들지 못했습니다."}
     return res
+
+
+# ------------------------------------------------- .ppt → .pptx 자동 변환 (v1.4.1)
+PPT_CONVERT_HELP = ("구형 .ppt 파일을 변환할 PowerPoint 또는 LibreOffice를 찾지 못했습니다. "
+                    "PowerPoint에서 '다른 이름으로 저장 → .pptx'로 저장해 올려 주세요.")
+
+
+def find_soffice():
+    """LibreOffice 실행 파일(soffice / libreoffice)을 PATH와 기본 설치 경로에서 찾는다."""
+    import shutil
+
+    env = os.environ.get("PRESENTER_SOFFICE")
+    if env and os.path.exists(env):
+        return env
+    for name in ("soffice", "libreoffice", "soffice.exe", "libreoffice.exe"):
+        try:
+            found = shutil.which(name)
+        except Exception:
+            found = None
+        if found:
+            return found
+    cands = []
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                     os.environ.get("ProgramW6432")):
+            if base:
+                cands.append(os.path.join(base, "LibreOffice", "program", "soffice.exe"))
+    else:
+        cands += ["/usr/bin/soffice", "/usr/bin/libreoffice", "/usr/local/bin/soffice",
+                  "/opt/libreoffice/program/soffice", "/snap/bin/libreoffice",
+                  "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return None
+
+
+def _com_save_as_pptx(src_path: str, out_path: str) -> dict:
+    """PowerPoint COM으로 .ppt를 열어 .pptx(ppSaveAsOpenXMLPresentation=24)로 저장.
+
+    COM 워커 스레드(pythoncom.CoInitialize 완료)에서 실행된다.
+    임시로 연 프레젠테이션은 반드시 Close, 새로 띄운 PowerPoint만 Quit 한다.
+    """
+    import win32com.client as win32
+
+    app = None
+    created = False
+    try:
+        app = win32.GetActiveObject("PowerPoint.Application")
+    except Exception:
+        try:
+            app = win32.DispatchEx("PowerPoint.Application")
+            created = True
+        except Exception:
+            app = win32.Dispatch("PowerPoint.Application")
+            created = True
+    pres = None
+    try:
+        try:
+            app.Visible = True
+        except Exception:
+            pass
+        try:
+            pres = app.Presentations.Open(src_path, ReadOnly=True, Untitled=False, WithWindow=False)
+        except Exception:
+            pres = app.Presentations.Open(src_path, ReadOnly=True, Untitled=False, WithWindow=True)
+        try:
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+        except Exception:
+            pass
+        if os.path.exists(out_path):
+            try:
+                os.remove(out_path)
+            except Exception:
+                pass
+        try:
+            pres.SaveAs(out_path, 24)          # ppSaveAsOpenXMLPresentation
+        except Exception:
+            pres.SaveAs(FileName=out_path, FileFormat=24)
+        ok = os.path.exists(out_path)
+        return {"ok": ok, "path": out_path,
+                "error": "" if ok else "PowerPoint가 .pptx 파일을 만들지 못했습니다."}
+    finally:
+        if pres is not None:
+            try:
+                pres.Close()
+            except Exception:
+                pass
+        if created and app is not None:
+            try:
+                if int(app.Presentations.Count) == 0:
+                    app.Quit()
+            except Exception:
+                pass
+
+
+def _try_com_convert(src: Path, out_path: Path) -> dict:
+    """1순위: Windows 교회 PC의 Microsoft PowerPoint COM 변환."""
+    if os.name != "nt" or not _import_ok():
+        return {"ok": False, "error": "powerpoint-unavailable"}
+    st = status()
+    if not st.get("available"):
+        return {"ok": False, "error": st.get("message") or "PowerPoint를 사용할 수 없습니다."}
+    res = _call(_com_save_as_pptx, str(src), str(out_path), timeout=240)
+    if res and res.get("ok") and out_path.exists():
+        return {"ok": True, "path": str(out_path), "method": "powerpoint"}
+    return {"ok": False, "error": (res or {}).get("error") or "PowerPoint 변환에 실패했습니다."}
+
+
+def _try_soffice_convert(src: Path, out_path: Path) -> dict:
+    """2순위: LibreOffice(headless) 변환. 설치되어 있지 않으면 soffice-not-found."""
+    soffice = find_soffice()
+    if not soffice:
+        return {"ok": False, "error": "soffice-not-found"}
+    import subprocess
+    import tempfile
+
+    out_dir = out_path.parent
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"변환 폴더를 만들지 못했습니다: {exc}"}
+    msg = ""
+    try:
+        with tempfile.TemporaryDirectory(prefix="soffice-conv-") as profile:
+            cmd = [soffice, "--headless", "--norestore", "--nologo", "--nodefault",
+                   "-env:UserInstallation=file://" + profile.replace("\\", "/"),
+                   "--convert-to", "pptx", "--outdir", str(out_dir), str(src)]
+            kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": 240}
+            if os.name == "nt":
+                kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                proc = subprocess.run(cmd, **kw)
+                msg = ((proc.stderr or b"") + b" " + (proc.stdout or b"")).decode(
+                    "utf-8", "ignore").strip()[:300]
+            except Exception as exc:
+                return {"ok": False, "error": f"LibreOffice 변환 실패: {exc}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"LibreOffice 변환 실패: {exc}"}
+    produced = out_dir / (src.stem + ".pptx")
+    if not produced.exists():
+        cands = [c for c in sorted(out_dir.glob("*.pptx")) if c.resolve() != out_path.resolve()]
+        produced = cands[0] if cands else produced
+    if produced.exists():
+        try:
+            if produced.resolve() != out_path.resolve():
+                if out_path.exists():
+                    out_path.unlink()
+                produced.replace(out_path)
+        except Exception:
+            pass
+        target = out_path if out_path.exists() else produced
+        return {"ok": True, "path": str(target), "method": "libreoffice"}
+    return {"ok": False,
+            "error": ("LibreOffice가 .pptx로 변환하지 못했습니다." + (" " + msg if msg else "")).strip()}
+
+
+def convert_ppt_to_pptx(src, out_path) -> dict:
+    """구형 .ppt(97–2003) → .pptx.
+
+    1순위 PowerPoint COM(Windows 교회 PC), 2순위 LibreOffice(soffice) 변환기.
+    둘 다 없으면 크래시 대신 친절한 한국어 안내를 돌려준다.
+    반환: {"ok": True, "path": "...pptx", "method": "powerpoint"|"libreoffice"}
+          또는 {"ok": False, "error": "안내문"}
+    """
+    src = Path(src)
+    out_path = Path(out_path)
+    if not src.exists():
+        return {"ok": False, "error": "원본 .ppt 파일을 찾지 못했습니다."}
+    res = _try_com_convert(src, out_path)
+    if res.get("ok") and Path(res.get("path") or out_path).exists():
+        return {"ok": True, "path": res.get("path") or str(out_path), "method": "powerpoint",
+                "converter": "powerpoint"}
+    com_err = res.get("error") or ""
+    res2 = _try_soffice_convert(src, out_path)
+    if res2.get("ok") and Path(res2.get("path") or out_path).exists():
+        return {"ok": True, "path": res2.get("path") or str(out_path), "method": "libreoffice",
+                "converter": "libreoffice"}
+    sof_err = res2.get("error") or ""
+    if not find_soffice():
+        if com_err in ("powerpoint-unavailable", ""):
+            return {"ok": False, "error": PPT_CONVERT_HELP}
+        return {"ok": False,
+                "error": "구형 .ppt 파일을 PowerPoint로 변환하지 못했습니다. " + PPT_CONVERT_HELP}
+    detail = sof_err if sof_err not in ("soffice-not-found", "") else com_err
+    return {"ok": False,
+            "error": "구형 .ppt 파일을 .pptx로 변환하지 못했습니다. " + PPT_CONVERT_HELP +
+                     (f" ({detail})" if detail and detail not in ("powerpoint-unavailable",) else "")}

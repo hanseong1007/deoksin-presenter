@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 APP_NAME = "DeoksinPresenter"
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 _LOCK = threading.RLock()
 _LIB = None
@@ -207,6 +207,7 @@ def deck_json(deck_id: str) -> Path:
 
 
 def list_decks() -> list[dict]:
+    from . import pptx_model as _pm
     out = []
     for d in sorted(decks_dir().iterdir()):
         j = d / "deck.json"
@@ -215,11 +216,21 @@ def list_decks() -> list[dict]:
                 deck = json.loads(j.read_text(encoding="utf-8"))
             except Exception:
                 continue
+            info = _pm.aspect_info(deck.get("width"), deck.get("height"))
+            conv = deck.get("aspect_converted") or {}
             out.append({
                 "id": deck.get("id", d.name),
                 "name": deck.get("name", d.name),
                 "slides": len(deck.get("slides", [])),
                 "updated": deck.get("updated", 0),
+                "width": info["width"], "height": info["height"],
+                "aspect_label": info["label"], "aspect_badge": info["badge"],
+                "is_4x3": info["is_4x3"], "is_16x9": info["is_16x9"],
+                "needs_convert": info["needs_convert"],
+                "converted_16x9": bool(conv),
+                "convert_mode": conv.get("mode", ""),
+                "convert_mode_label": conv.get("mode_label", ""),
+                "can_revert": bool(conv),
             })
     out.sort(key=lambda x: x.get("updated", 0), reverse=True)
     return out

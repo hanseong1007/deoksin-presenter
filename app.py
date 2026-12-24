@@ -1654,6 +1654,41 @@ def pptx_image(deck_id, file):
 
 # --------------------------------------------------------------- PPT
 
+PPT_EXTENSIONS = (".pptx", ".pptm", ".ppt")
+
+
+def _deck_summary(deck: dict) -> dict:
+    """목록·응답에 쓰는 덱 요약 + 비율(4:3/16:9) 정보."""
+    a = pptx_model.aspect_info(deck.get("width"), deck.get("height"))
+    conv = deck.get("aspect_converted") or {}
+    return {
+        "id": deck.get("id"), "name": deck.get("name"),
+        "slides": len(deck.get("slides") or []),
+        "width": a["width"], "height": a["height"],
+        "aspect_label": a["label"], "aspect_badge": a["badge"], "aspect_ratio": a["ratio"],
+        "is_4x3": a["is_4x3"], "is_16x9": a["is_16x9"], "needs_convert": a["needs_convert"],
+        "converted_16x9": bool(conv),
+        "convert_mode": conv.get("mode", ""),
+        "convert_mode_label": conv.get("mode_label", ""),
+        "can_revert": bool(conv),
+        "from_width": conv.get("from_width"), "from_height": conv.get("from_height"),
+        "warnings": (deck.get("warnings") or [])[:5],
+        "warning_count": len(deck.get("warnings") or []),
+    }
+
+
+def _refresh_slide_state(deck: dict) -> None:
+    """지금 송출 중인 슬라이드가 이 덱이면 16:9 변환 결과를 /output 에도 바로 반영한다."""
+    try:
+        st = HUB.state.get("slide") or {}
+        if st.get("deck_id") == deck.get("id") and deck.get("slides") and st.get("slide"):
+            idx = min(int(st.get("index") or 0), len(deck["slides"]) - 1)
+            payload = _slide_payload(deck, idx, st.get("step", 0))
+            HUB.mutate(lambda s: s.__setitem__("slide", payload))
+    except Exception:
+        pass
+
+
 @APP.get("/api/pptx")
 def api_pptx_list():
     return jsonify({"ok": True, "decks": store.list_decks()})
@@ -1664,9 +1699,16 @@ def api_pptx_upload():
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"ok": False, "error": "파일이 없습니다."}), 400
-    if not f.filename.lower().endswith((".pptx", ".pptm")):
-        return jsonify({"ok": False, "error": ".pptx 파일만 등록할 수 있습니다."}), 400
+    if not f.filename.lower().endswith(PPT_EXTENSIONS):
+        return jsonify({"ok": False, "error": ".pptx · .pptm · .ppt 파일만 등록할 수 있습니다."}), 400
     want_png = (request.args.get("render") or request.form.get("render") or "").lower() == "png"
+    conv_raw = (request.args.get("convert_16x9") or request.form.get("convert_16x9") or "").strip().lower()
+    if conv_raw in ("1", "true", "yes", "on", "auto", "pad"):
+        conv_mode = "pad"
+    elif conv_raw in ("stretch", "fill"):
+        conv_mode = conv_raw
+    else:
+        conv_mode = ""
     deck_id = "deck_" + uuid.uuid4().hex[:10]
     folder = store.deck_path(deck_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -1674,10 +1716,24 @@ def api_pptx_upload():
     src.parent.mkdir(parents=True, exist_ok=True)
     f.save(src)
     source_rel = "source/" + src.name
+    is_legacy_ppt = src.suffix.lower() == ".ppt"
+    import_src = src
+    conv_rel = ""
+    conv_method = ""
+    if is_legacy_ppt:
+        # 구형 .ppt(97–2003) → PowerPoint COM(1순위) 또는 LibreOffice(2순위)로 .pptx 변환
+        out_pptx = src.parent / (src.stem + ".converted.pptx")
+        res = powerpoint.convert_ppt_to_pptx(src, out_pptx)
+        if not res.get("ok") or not res.get("path") or not Path(res["path"]).exists():
+            shutil.rmtree(folder, ignore_errors=True)
+            return jsonify({"ok": False, "error": res.get("error") or powerpoint.PPT_CONVERT_HELP}), 400
+        import_src = Path(res["path"])
+        conv_rel = "source/" + import_src.name
+        conv_method = res.get("method") or ""
     if want_png:
         base = None
         try:
-            base = pptx_model.import_pptx(src, deck_id, folder)
+            base = pptx_model.import_pptx(import_src, deck_id, folder)
             base["source"] = source_rel
         except Exception:
             base = None
@@ -1685,21 +1741,44 @@ def api_pptx_upload():
                                         source_rel=source_rel)
         if deck is None:
             return jsonify({"ok": False, "error": f"PowerPoint PNG 가져오기 실패: {err}"}), 400
+        if conv_rel:
+            deck["converted_pptx"] = conv_rel
+            deck["orig_format"] = "ppt"
+        deck["mode"] = "png"
+        converted = False
+        if conv_mode:
+            try:
+                if pptx_model.aspect_info(deck.get("width"), deck.get("height"))["needs_convert"]:
+                    deck = pptx_model.convert_deck_16x9(deck, conv_mode, folder, from_original=False)
+                    converted = True
+            except ValueError:
+                converted = False
         store.save_deck(deck)
-        return jsonify({"ok": True, "mode": "png", "deck": {
-            "id": deck["id"], "name": deck["name"], "slides": len(deck["slides"])}})
+        return jsonify({"ok": True, "mode": "png", "converted": converted,
+                        "from_ppt": is_legacy_ppt, "convert_method": conv_method,
+                        "deck": _deck_summary(deck)})
     try:
-        deck = pptx_model.import_pptx(src, deck_id, folder)
+        deck = pptx_model.import_pptx(import_src, deck_id, folder)
     except Exception as exc:
+        shutil.rmtree(folder, ignore_errors=True)
         return jsonify({"ok": False, "error": f"PPT를 읽지 못했습니다: {exc}"}), 400
+    deck["name"] = src.name
     deck["source"] = source_rel
     deck["step_mode"] = True
     deck["slide_audio"] = True
+    if conv_rel:
+        deck["converted_pptx"] = conv_rel
+        deck["orig_format"] = "ppt"
+    converted = False
+    if conv_mode and pptx_model.aspect_info(deck.get("width"), deck.get("height"))["needs_convert"]:
+        try:
+            deck = pptx_model.convert_deck_16x9(deck, conv_mode, folder)
+            converted = True
+        except ValueError:
+            converted = False
     store.save_deck(deck)
-    return jsonify({"ok": True, "deck": {"id": deck["id"], "name": deck["name"],
-                                        "slides": len(deck["slides"]),
-                                        "warnings": (deck.get("warnings") or [])[:5],
-                                        "warning_count": len(deck.get("warnings") or [])}})
+    return jsonify({"ok": True, "converted": converted, "from_ppt": is_legacy_ppt,
+                    "convert_method": conv_method, "deck": _deck_summary(deck)})
 
 
 def _import_deck_as_png(deck_id: str, name: str, src: Path, folder: Path,
@@ -1750,19 +1829,76 @@ def api_pptx_render_png(deck_id):
     src = folder / src_rel
     if not src.exists():
         return jsonify({"ok": False, "error": "원본 pptx 파일을 찾지 못했습니다. 파일을 새로 등록해 주세요."}), 400
+    # 16:9로 변환된 덱을 PNG로 다시 가져오면, PNG는 원본 비율(4:3)로 나오므로
+    # 원본 비율의 덱으로 만든 뒤 같은 방식으로 다시 변환해 준다.
+    conv = deck.get("aspect_converted") or {}
+    base_for_png = deck
+    orig = pptx_model.load_original_deck(folder) if conv else None
+    if conv and orig:
+        base_for_png = dict(deck)
+        base_for_png["width"] = orig.get("width") or deck.get("width")
+        base_for_png["height"] = orig.get("height") or deck.get("height")
+        base_for_png.pop("aspect_converted", None)
     new_deck, err = _import_deck_as_png(deck_id, deck.get("name") or src.name, src, folder,
-                                        base_deck=deck, source_rel=src_rel)
+                                        base_deck=base_for_png, source_rel=src_rel)
     if new_deck is None:
         return jsonify({"ok": False, "error": err}), 400
     new_deck["name"] = deck.get("name") or src.name
+    for k in ("step_mode", "slide_audio", "converted_pptx", "orig_format"):
+        if deck.get(k) is not None:
+            new_deck[k] = deck.get(k)
+    if conv:
+        try:
+            new_deck = pptx_model.convert_deck_16x9(new_deck, conv.get("mode") or "pad",
+                                                    folder, from_original=False)
+        except ValueError:
+            pass
     store.save_deck(new_deck)
     st = HUB.state["slide"]
     if st.get("deck_id") == deck_id and st.get("slide"):
         idx = min(int(st.get("index") or 0), len(new_deck["slides"]) - 1)
         payload = _slide_payload(new_deck, idx, 0)
         HUB.mutate(lambda s: s.__setitem__("slide", payload))
-    return jsonify({"ok": True, "deck": {"id": deck_id, "name": new_deck["name"],
-                                        "slides": len(new_deck["slides"])}})
+    return jsonify({"ok": True, "deck": _deck_summary(new_deck)})
+
+
+@APP.post("/api/pptx/<deck_id>/convert16x9")
+def api_pptx_convert16x9(deck_id):
+    """4:3(또는 16:10 등) PPT를 16:9(12192000×6858000)로 변환한다.
+
+    body: {"mode": "pad"|"stretch"|"fill"}  (기본 pad = 비율 유지 · 배경 채움)
+    변환 전 원본은 `original_deck.json`에 보관되며, 다시 변환하거나 되돌릴 수 있다.
+    """
+    deck = store.load_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "PPT를 찾지 못했습니다."}), 404
+    data = request.get_json(silent=True) or {}
+    mode = str(data.get("mode") or request.args.get("mode") or "pad").strip().lower()
+    folder = store.deck_path(deck_id)
+    try:
+        new_deck = pptx_model.convert_deck_16x9(deck, mode, folder)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    store.save_deck(new_deck)
+    _refresh_slide_state(new_deck)
+    return jsonify({"ok": True, "deck": _deck_summary(new_deck)})
+
+
+@APP.post("/api/pptx/<deck_id>/revert16x9")
+def api_pptx_revert16x9(deck_id):
+    """16:9 변환 전 4:3 원본으로 되돌린다."""
+    deck = store.load_deck(deck_id)
+    if not deck:
+        return jsonify({"ok": False, "error": "PPT를 찾지 못했습니다."}), 404
+    folder = store.deck_path(deck_id)
+    try:
+        orig = pptx_model.revert_deck_16x9(deck, folder)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    store.save_deck(orig)
+    pptx_model.clear_original_deck(folder)
+    _refresh_slide_state(orig)
+    return jsonify({"ok": True, "deck": _deck_summary(orig)})
 
 
 @APP.get("/api/pptx/<deck_id>")
@@ -1770,7 +1906,7 @@ def api_pptx_get(deck_id):
     deck = store.load_deck(deck_id)
     if not deck:
         abort(404)
-    return jsonify({"ok": True, "deck": deck})
+    return jsonify({"ok": True, "deck": deck, "aspect": _deck_summary(deck)})
 
 
 @APP.post("/api/pptx/<deck_id>")
@@ -1804,7 +1940,10 @@ def api_pptx_export(deck_id):
         pptx_model.export_pptx(deck, out)
     except Exception as exc:
         return jsonify({"ok": False, "error": f"내보내기 실패: {exc}"}), 500
-    name = re.sub(r"\.(pptx|pptm)$", "", deck.get("name") or "발표", flags=re.I) + "_편집본.pptx"
+    name = re.sub(r"\.(pptx|pptm|ppt)$", "", deck.get("name") or "발표", flags=re.I)
+    if deck.get("aspect_converted"):
+        name += "_16x9"
+    name += "_편집본.pptx"
     return send_file(out, as_attachment=True, download_name=name,
                      mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 

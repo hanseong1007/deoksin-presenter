@@ -442,25 +442,28 @@
   });
 
   // ------------------------------------------------------------ PPT
-  async function loadDecks(selectId) {
+  async function loadDecks(selectId, force) {
     const r = await api('/api/pptx');
     const selEl = $('deckSelect');
     selEl.innerHTML = '';
     if (!r.decks.length) {
       selEl.innerHTML = '<option value="">등록된 PPT 없음</option>';
       deck = null; deckId = ''; $('slideRail').innerHTML = ''; $('pptCanvas').innerHTML =
-        '<div style="display:grid;place-items:center;height:100%;color:#4a5a78;font-size:14px">[📂 PPTX 등록]으로 파워포인트 파일을 올려 주세요.</div>';
+        '<div style="display:grid;place-items:center;height:100%;color:#4a5a78;font-size:14px">[📂 PPTX 등록]으로 파워포인트 파일(.pptx · .ppt)을 올려 주세요.</div>';
       $('slidePos').textContent = '- / -'; $('deckInfo').textContent = '';
+      updateAspectBanner();
       return;
     }
     r.decks.forEach((d) => {
       const o = document.createElement('option');
-      o.value = d.id; o.textContent = d.name + ' (' + d.slides + '장)';
+      o.value = d.id;
+      const tag = d.converted_16x9 ? ' [16:9 변환됨]' : (d.is_4x3 ? ' [4:3]' : (d.is_16x9 ? '' : ' [' + (d.aspect_label || '') + ']'));
+      o.textContent = d.name + ' (' + d.slides + '장' + tag + ')';
       selEl.appendChild(o);
     });
     const target = selectId || deckId || r.decks[0].id;
     selEl.value = target;
-    if (target !== deckId || !deck) await openDeck(target);
+    if (force || target !== deckId || !deck) await openDeck(target);
   }
   async function openDeck(id) {
     if (!id) return;
@@ -470,10 +473,14 @@
     $('stepMode').checked = deck.step_mode !== false;
     $('slideAudioChk').checked = deck.slide_audio !== false;
     const pngMode = deck.render === 'powerpoint-png';
-    $('deckInfo').textContent = deck.slides.length + '장 · ' + (deck.name || '') +
+    const ai = aspectInfo(deck);
+    const conv = deck.aspect_converted || null;
+    const aspectText = conv ? '16:9 변환됨' : (ai.is16 ? '16:9' : ai.label);
+    $('deckInfo').textContent = deck.slides.length + '장 · ' + aspectText + ' · ' + (deck.name || '') +
       (pngMode ? ' · PowerPoint PNG(원본 그대로)' : '');
     $('deckSelect').value = deckId;
     updatePngButton();
+    updateAspectBanner();
     renderRail(); renderSlideEditor();
   }
   function updatePngButton() {
@@ -578,37 +585,261 @@
     selectedShape = node ? node.dataset.sid : null;
     renderSlideEditor();
   });
+  // ------------------------------------------------------------ 4:3 → 16:9 (v1.4.1)
+  const W16 = 12192000, H16 = 6858000;
+  const CONVERT_MODES = { pad: '비율 유지 · 배경 채움', stretch: '가로 늘리기', fill: '폭 맞춤 확대' };
+  let convertMode = 'pad';
+  let pptBusyTimer = null;
+
+  function aspectInfo(d) {
+    const w = Number(d && d.width) || W16, h = Number(d && d.height) || H16;
+    const r = w / h;
+    const is16 = Math.abs(r - 16 / 9) < 0.05;
+    const is43 = Math.abs(r - 4 / 3) < 0.08 || r < 1.65;
+    let label = '기타';
+    if (is16) label = '16:9';
+    else if (Math.abs(r - 1.6) < 0.03) label = '16:10';
+    else if (Math.abs(r - 4 / 3) < 0.08) label = '4:3';
+    return { w: w, h: h, ratio: r, is16: is16, is43: is43,
+      needs: is43 && !is16, label: label, badge: is43 ? '4:3' : label };
+  }
+  function convertParams(w0, h0, mode) {
+    const W1 = W16, H1 = H16;
+    if (mode === 'pad') {
+      const s = Math.min(W1 / w0, H1 / h0);
+      const cw = w0 * s, ch = h0 * s, ox = (W1 - cw) / 2, oy = (H1 - ch) / 2;
+      return { ax: cw / W1, bx: ox / W1, ay: ch / H1, by: oy / H1, font: s };
+    }
+    if (mode === 'stretch') return { ax: 1, bx: 0, ay: 1, by: 0, font: H1 / h0 };
+    const s = W1 / w0, ch = h0 * s, oy = (H1 - ch) / 2;
+    return { ax: 1, bx: 0, ay: ch / H1, by: oy / H1, font: s };
+  }
+  // 서버(presenter/pptx_model.py convert_deck_16x9)와 같은 규칙으로 미리보기용 슬라이드를 변환한다
+  function previewConvertSlide(slide, deck, mode) {
+    const info = aspectInfo(deck);
+    const p = convertParams(info.w, info.h, mode);
+    const out = JSON.parse(JSON.stringify(slide));
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const scalePara = (paras, f) => {
+      (paras || []).forEach((q) => {
+        if (q.size != null) q.size = r2(q.size * f);
+        (q.runs || []).forEach((r) => { if (r.size != null) r.size = r2(r.size * f); });
+      });
+    };
+    (out.shapes || []).forEach((sh) => {
+      sh.x = Math.round((sh.x * p.ax + p.bx) * 100000) / 100000;
+      sh.w = Math.round(sh.w * p.ax * 100000) / 100000;
+      sh.y = Math.round((sh.y * p.ay + p.by) * 100000) / 100000;
+      sh.h = Math.round(sh.h * p.ay * 100000) / 100000;
+      if (Math.abs(p.font - 1) > 1e-6) {
+        if (sh.size != null) sh.size = r2(sh.size * p.font);
+        if (sh.radius_pt != null) sh.radius_pt = r2(sh.radius_pt * p.font);
+        if (sh.line_width) sh.line_width = r2(sh.line_width * p.font);
+        if (sh.insets) sh.insets = sh.insets.map((v) => r2(v * p.font));
+        scalePara(sh.paragraphs, p.font);
+        (sh.cells || []).forEach((row) => (row || []).forEach((c) => {
+          if (!c) return;
+          if (c.size != null) c.size = r2(c.size * p.font);
+          if (c.insets) c.insets = c.insets.map((v) => r2(v * p.font));
+          scalePara(c.paragraphs, p.font);
+        }));
+      }
+    });
+    return out;
+  }
+  function updateAspectBanner() {
+    const bar = $('aspectBanner');
+    if (!bar) return;
+    if (!deck) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    const a = aspectInfo(deck);
+    const conv = deck.aspect_converted || null;
+    bar.style.display = '';
+    if (conv && a.is16) {
+      const label = conv.mode_label || CONVERT_MODES[conv.mode] || conv.mode || '';
+      bar.className = 'aspectbanner ok';
+      bar.innerHTML =
+        '<span class="ab-badge">16:9</span>' +
+        '<b>16:9로 변환됨</b><span class="small muted">방식: ' + escapeHtml(label) +
+        (conv.from_label ? ' · 원본 ' + escapeHtml(conv.from_label) : '') + '</span>' +
+        '<span class="ab-actions">' +
+        '<button class="btn small" id="btnReconvert16x9">다른 방식으로 다시 변환</button>' +
+        '<button class="btn small" id="btnRevert16x9">4:3 원본으로 되돌리기</button></span>';
+      $('btnReconvert16x9').addEventListener('click', openConvertModal);
+      $('btnRevert16x9').addEventListener('click', revert16x9);
+      return;
+    }
+    if (a.needs) {
+      bar.className = 'aspectbanner';
+      bar.innerHTML =
+        '<span class="ab-badge">4:3</span>' +
+        '<b>이 PPT는 4:3 비율입니다</b>' +
+        '<span class="small muted">16:9 화면에 맞게 바꾸면 여백·잘림 없이 깔끔하게 나갑니다.</span>' +
+        '<span class="ab-actions"><button class="btn gold small" id="btnConvert16x9">16:9로 변환</button></span>';
+      $('btnConvert16x9').addEventListener('click', openConvertModal);
+      return;
+    }
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+  }
+  function renderConvertPreview() {
+    if (!deck) return;
+    const box = $('cmPreview');
+    if (!box) return;
+    box.innerHTML = '';
+    const slide = previewConvertSlide(deck.slides[slideIndex], deck, convertMode);
+    window.renderSlide(box, slide, { width: W16, height: H16 }, {});
+    $('cmPreviewLabel').textContent = '16:9 미리보기 · ' + (slideIndex + 1) + '번 슬라이드 · ' + CONVERT_MODES[convertMode];
+    const hints = {
+      pad: '좌우 여백은 슬라이드 배경색(또는 배경 사진)으로 채워집니다. 글자·도형은 비율 그대로입니다.',
+      stretch: '가로로 늘어나 도형·사진이 넓어 보입니다(글자 크기는 유지).',
+      fill: '폭에 맞춰 확대되어 글자가 커지지만 위·아래가 잘릴 수 있습니다.'
+    };
+    $('cmHint').textContent = hints[convertMode] || '';
+  }
+  function setConvertMode(mode) {
+    convertMode = CONVERT_MODES[mode] ? mode : 'pad';
+    document.querySelectorAll('#cmOpts .cmopt').forEach((el) => {
+      const on = el.getAttribute('data-mode') === convertMode;
+      el.classList.toggle('on', on);
+      const inp = el.querySelector('input[type=radio]');
+      if (inp) inp.checked = on;
+    });
+    renderConvertPreview();
+  }
+  function openConvertModal() {
+    if (!deck) return;
+    const modal = $('convertModal');
+    modal.hidden = false;
+    modal.classList.add('open');
+    setConvertMode((deck.aspect_converted && deck.aspect_converted.mode) || convertMode || 'pad');
+  }
+  function closeConvertModal() {
+    const modal = $('convertModal');
+    modal.classList.remove('open');
+    modal.hidden = true;
+  }
+  async function showConvertedOnOutput() {
+    if (!deck) return;
+    if (ST && ST.screen === 'slide' && ST.slide && ST.slide.deck_id === deck.id) {
+      await doAction('slide.show', { deck_id: deck.id, index: slideIndex,
+        step: deck.step_mode === false ? 10 ** 6 : viewStep });
+    }
+  }
+  async function applyConvert16x9(mode) {
+    if (!deck || !deck.id) return;
+    const btn = $('cmodalApply');
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = '⏳ 16:9로 변환 중…';
+    try {
+      const r = await api('/api/pptx/' + encodeURIComponent(deck.id) + '/convert16x9', {
+        method: 'POST', body: JSON.stringify({ mode: mode }) });
+      if (!r.ok) throw new Error(r.error || '변환 실패');
+      closeConvertModal();
+      const id = deck.id;
+      await loadDecks(id, true);
+      await showConvertedOnOutput();
+      toast('16:9로 변환했습니다 (' + (CONVERT_MODES[mode] || mode) + ')', 'ok');
+    } catch (err) {
+      toast('16:9 변환 실패: ' + err.message, 'err');
+    } finally {
+      btn.disabled = false; btn.textContent = old;
+    }
+  }
+  async function revert16x9() {
+    if (!deck) return;
+    if (!confirm('16:9로 변환하기 전 4:3 원본으로 되돌릴까요?\n(변환 후에 고친 내용은 사라집니다)')) return;
+    try {
+      const r = await api('/api/pptx/' + encodeURIComponent(deck.id) + '/revert16x9', {
+        method: 'POST', body: JSON.stringify({}) });
+      if (!r.ok) throw new Error(r.error || '되돌리기 실패');
+      const id = deck.id;
+      await loadDecks(id, true);
+      await showConvertedOnOutput();
+      toast('4:3 원본으로 되돌렸습니다.', 'ok');
+    } catch (err) {
+      toast('되돌리기 실패: ' + err.message, 'err');
+    }
+  }
+  document.querySelectorAll('#cmOpts input[name=cmMode]').forEach((inp) => {
+    inp.addEventListener('change', () => { if (inp.checked) setConvertMode(inp.value); });
+  });
+  $('cmodalClose').addEventListener('click', closeConvertModal);
+  $('cmodalCancel').addEventListener('click', closeConvertModal);
+  $('cmodalApply').addEventListener('click', () => applyConvert16x9(convertMode));
+  $('convertModal').addEventListener('click', (e) => { if (e.target === $('convertModal')) closeConvertModal(); });
+
+  // PPT 가져오기 진행 안내 (버튼 비활성 + 경과 시간)
+  function setPptBusy(on, opts) {
+    const input = $('deckFile'); const lab = $('deckFileLabel'); const note = $('pptImportNote');
+    if (pptBusyTimer) { clearInterval(pptBusyTimer); pptBusyTimer = null; }
+    if (!input || !lab || !note) return;
+    if (!on) {
+      input.disabled = false;
+      lab.textContent = '📂 PPTX 등록';
+      note.style.display = 'none'; note.textContent = '';
+      return;
+    }
+    opts = opts || {};
+    const t0 = Date.now();
+    const base = opts.note || '⏳ PPT 불러오는 중…';
+    input.disabled = true;
+    lab.textContent = opts.label || '⏳ PPT 불러오는 중…';
+    note.style.display = '';
+    const paint = () => {
+      const sec = Math.floor((Date.now() - t0) / 1000);
+      note.textContent = base + (sec >= 1 ? ' (' + sec + '초)' : '');
+    };
+    paint();
+    pptBusyTimer = setInterval(paint, 1000);
+  }
+
   $('deckSelect').addEventListener('change', (e) => openDeck(e.target.value));
   $('deckFile').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     const usePng = $('deckPng').checked;
+    const auto16 = $('auto16x9') && $('auto16x9').checked;
+    const convMode = ($('auto16x9Mode') && $('auto16x9Mode').value) || 'pad';
     const fd = new FormData(); fd.append('file', f);
-    toast(usePng ? 'PPT를 PowerPoint PNG로 가져오는 중...' : 'PPT를 불러오는 중...');
+    const q = [];
+    if (usePng) q.push('render=png');
+    if (auto16) q.push('convert_16x9=' + encodeURIComponent(convMode));
+    const isPpt = /\.ppt$/i.test(f.name || '');
+    const busyLabel = '⏳ PPT 불러오는 중…';
+    let busyNote = '⏳ PPT 불러오는 중…';
+    if (usePng) busyNote = '⏳ PowerPoint로 슬라이드를 이미지로 변환하므로 장수에 따라 수 초~수십 초 걸릴 수 있습니다';
+    else if (isPpt) busyNote = '⏳ 구형 .ppt 파일을 .pptx로 자동 변환한 뒤 불러오는 중… (수 초~수십 초 걸릴 수 있습니다)';
+    else if (auto16) busyNote = '⏳ PPT를 불러오는 중… (4:3이면 16:9로 자동 변환합니다)';
+    setPptBusy(true, { label: busyLabel, note: busyNote });
     try {
-      const url = '/api/pptx/upload' + (usePng ? '?render=png' : '');
+      const url = '/api/pptx/upload' + (q.length ? '?' + q.join('&') : '');
       const r = await fetch(url, { method: 'POST', body: fd }).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || '업로드 실패');
       await loadDecks(r.deck.id);
-      if (r.mode === 'png') toast('PowerPoint PNG로 깨짐 없이 가져왔습니다: ' + r.deck.name, 'ok');
-      else if (r.deck.warning_count) toast('PPT를 불러왔습니다(' + r.deck.name + ') — 일부 요소 ' + r.deck.warning_count + '건을 변환하지 못했습니다. PowerPoint PNG 가져오기를 써 보세요.', 'err');
-      else toast('PPT를 불러왔습니다: ' + r.deck.name, 'ok');
+      const convNote = r.converted ? ' · 16:9 자동 변환됨(' + (CONVERT_MODES[convMode] || convMode) + ')' : '';
+      const fromNote = r.from_ppt ? '구형 .ppt를 변환해 불러왔습니다: ' : 'PPT를 불러왔습니다: ';
+      if (r.mode === 'png') toast('PowerPoint PNG로 깨짐 없이 가져왔습니다: ' + r.deck.name + convNote, 'ok');
+      else if (r.deck && r.deck.warning_count) toast(fromNote + r.deck.name + convNote + ' — 일부 요소 ' + r.deck.warning_count + '건을 변환하지 못했습니다. PowerPoint PNG 가져오기를 써 보세요.', 'err');
+      else toast(fromNote + r.deck.name + convNote, 'ok');
     } catch (err) { toast('PPT 등록 실패: ' + err.message, 'err'); }
-    e.target.value = '';
+    finally { setPptBusy(false); e.target.value = ''; }
   });
   $('btnDeckPng').addEventListener('click', async () => {
     if (!deck || !deck.source) return;
     if (!confirm('이 PPT를 PowerPoint로 고화질 PNG 슬라이드로 다시 가져올까요?\n원본 모양 그대로 나가지만 글자 편집과 한 컷씩 등장은 되지 않습니다.')) return;
     const btn = $('btnDeckPng');
     btn.disabled = true; btn.textContent = '⏳ PowerPoint에서 그림을 만드는 중...';
+    setPptBusy(true, { label: '⏳ PPT 불러오는 중…',
+      note: '⏳ PowerPoint로 슬라이드를 이미지로 변환하므로 장수에 따라 수 초~수십 초 걸릴 수 있습니다' });
     try {
       const r = await api('/api/pptx/' + encodeURIComponent(deck.id) + '/render-png', { method: 'POST', body: '{}' });
       if (!r.ok) throw new Error(r.error || 'PNG 가져오기 실패');
-      await loadDecks(deck.id);
+      await loadDecks(deck.id, true);
       toast('PowerPoint PNG로 다시 가져왔습니다: ' + deck.name, 'ok');
     } catch (err) {
       toast('PNG 가져오기 실패: ' + err.message, 'err');
     } finally {
+      setPptBusy(false);
       btn.textContent = '🖼 PNG로 다시 가져오기';
       updatePngButton();
     }

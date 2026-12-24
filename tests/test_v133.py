@@ -146,7 +146,7 @@ def env(server, browser, tmp_path, monkeypatch):
 # ------------------------------------------------------------------ 단위 검사
 
 def test_version_and_windowed_spec():
-    assert store.VERSION == "1.4.0"
+    assert store.VERSION == "1.4.1"
     spec = (ROOT / "deoksin-presenter.spec").read_text(encoding="utf-8")
     assert "console=False" in spec           # 콘솔(cmd) 창 없이 실행
     assert "console=True" not in spec

@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import colorsys
+import copy
+import json
 import math
 import time
 import uuid
@@ -2144,3 +2146,244 @@ def new_deck(name: str, slide_count: int = 1, width: int = 12192000, height: int
         })
     return {"id": uuid.uuid4().hex[:12], "name": name, "width": width, "height": height,
             "slides": slides, "created": time.time(), "warnings": []}
+
+
+# ------------------------------------------------------------------ 4:3 → 16:9 변환 (v1.4.1)
+SLIDE_W16 = 12192000
+SLIDE_H16 = 6858000
+
+CONVERT_MODES = {
+    "pad": "비율 유지 · 배경 채움",
+    "stretch": "가로 늘리기",
+    "fill": "폭 맞춤 확대",
+}
+CONVERT_HINTS = {
+    "pad": "4:3 슬라이드를 비율 그대로 16:9 화면 가운데에 놓고 좌우 여백은 배경색(또는 배경 사진)으로 채웁니다. 글자·도형이 찌그러지지 않습니다.",
+    "stretch": "슬라이드 전체를 가로로 16:9 폭까지 늘려 화면을 꽉 채웁니다. 도형·사진이 가로로 늘어나 보입니다(글자 크기는 유지).",
+    "fill": "4:3 슬라이드를 16:9 폭에 맞춰 등비 확대합니다. 글자가 커지지만 위·아래가 잘릴 수 있습니다.",
+}
+
+
+def aspect_info(width=None, height=None) -> dict:
+    """슬라이드 크기(EMU)에서 비율을 판별한다.
+
+    기존 덱도 폭/높이가 4:3(abs(w/h - 4/3) < 0.08 또는 w/h < 1.65)이면
+    `is_4x3`=True → UI에 `4:3` 배지를 띄운다.
+    """
+    try:
+        w = int(width) if width else SLIDE_W16
+        h = int(height) if height else SLIDE_H16
+    except Exception:
+        w, h = SLIDE_W16, SLIDE_H16
+    if w <= 0 or h <= 0:
+        w, h = SLIDE_W16, SLIDE_H16
+    r = w / float(h)
+    is_16x9 = abs(r - 16.0 / 9.0) < 0.05
+    is_4x3 = bool((abs(r - 4.0 / 3.0) < 0.08) or (r < 1.65))
+    if is_16x9:
+        label = "16:9"
+    elif abs(r - 16.0 / 10.0) < 0.03:
+        label = "16:10"
+    elif abs(r - 4.0 / 3.0) < 0.08:
+        label = "4:3"
+    else:
+        label = "기타"
+    needs = bool(is_4x3 and not is_16x9)
+    return {
+        "width": w, "height": h, "ratio": round(r, 4), "label": label,
+        "badge": "4:3" if is_4x3 else label,
+        "is_16x9": bool(is_16x9), "is_4x3": is_4x3, "needs_convert": needs,
+    }
+
+
+def aspect_label(width=None, height=None) -> str:
+    return aspect_info(width, height)["label"]
+
+
+def is_widescreen(width=None, height=None) -> bool:
+    return bool(aspect_info(width, height)["is_16x9"])
+
+
+def _convert_params(w0: float, h0: float, mode: str) -> dict:
+    """정규화 좌표(0~1) 변환 계수와 글자 배율."""
+    W1, H1 = float(SLIDE_W16), float(SLIDE_H16)
+    w0, h0 = float(w0), float(h0)
+    if mode == "pad":
+        # 비율 유지 · 가운데 정렬 → 좌우(또는 위아래) 여백은 배경으로 채워진다
+        s = min(W1 / w0, H1 / h0)
+        cw, ch = w0 * s, h0 * s
+        ox, oy = (W1 - cw) / 2.0, (H1 - ch) / 2.0
+        return {"ax": cw / W1, "bx": ox / W1, "ay": ch / H1, "by": oy / H1,
+                "font": s, "scale": s, "content_w": cw, "content_h": ch,
+                "offset_x": ox, "offset_y": oy}
+    if mode == "stretch":
+        # 가로만 늘려 꽉 채움. 글자 크기는 높이 기준으로 유지(가로만 늘어남)
+        return {"ax": 1.0, "bx": 0.0, "ay": 1.0, "by": 0.0,
+                "font": H1 / h0, "scale": W1 / w0,
+                "content_w": W1, "content_h": H1, "offset_x": 0.0, "offset_y": 0.0}
+    # fill: 폭 맞춤 등비 확대(세로 중앙 기준 → 위/아래가 잘릴 수 있음)
+    s = W1 / w0
+    ch = h0 * s
+    oy = (H1 - ch) / 2.0
+    return {"ax": 1.0, "bx": 0.0, "ay": ch / H1, "by": oy / H1,
+            "font": s, "scale": s, "content_w": W1, "content_h": ch,
+            "offset_x": 0.0, "offset_y": oy}
+
+
+def _scale_pt(v, f: float):
+    try:
+        return round(float(v) * f, 2)
+    except Exception:
+        return v
+
+
+def _scale_paragraphs(paras, f: float) -> None:
+    if not isinstance(paras, list):
+        return
+    for p in paras:
+        if not isinstance(p, dict):
+            continue
+        if p.get("size") is not None:
+            p["size"] = _scale_pt(p["size"], f)
+        for k in ("space_before", "space_after", "marL", "indent"):
+            if p.get(k) is not None:
+                p[k] = _scale_pt(p[k], f)
+        for r in p.get("runs") or []:
+            if isinstance(r, dict) and r.get("size") is not None:
+                r["size"] = _scale_pt(r["size"], f)
+
+
+def _transform_shape_16x9(sh: dict, prm: dict) -> None:
+    if not isinstance(sh, dict):
+        return
+    ax, bx, ay, by = prm["ax"], prm["bx"], prm["ay"], prm["by"]
+    f = prm["font"]
+    try:
+        x = float(sh.get("x") or 0.0)
+        y = float(sh.get("y") or 0.0)
+        w = float(sh.get("w") or 0.0)
+        h = float(sh.get("h") or 0.0)
+    except Exception:
+        return
+    sh["x"] = round(x * ax + bx, 5)
+    sh["w"] = round(w * ax, 5)
+    sh["y"] = round(y * ay + by, 5)
+    sh["h"] = round(h * ay, 5)
+    if abs(f - 1.0) <= 1e-6:
+        return
+    if sh.get("size") is not None:
+        sh["size"] = _scale_pt(sh["size"], f)
+    if sh.get("radius_pt") is not None:
+        sh["radius_pt"] = _scale_pt(sh["radius_pt"], f)
+    if sh.get("line_width"):
+        sh["line_width"] = _scale_pt(sh["line_width"], f)
+    if isinstance(sh.get("insets"), list):
+        sh["insets"] = [_scale_pt(v, f) for v in sh["insets"]]
+    _scale_paragraphs(sh.get("paragraphs"), f)
+    cells = sh.get("cells")
+    if isinstance(cells, list):
+        for row in cells:
+            for cell in (row or []):
+                if not isinstance(cell, dict):
+                    continue
+                if cell.get("size") is not None:
+                    cell["size"] = _scale_pt(cell["size"], f)
+                if isinstance(cell.get("insets"), list):
+                    cell["insets"] = [_scale_pt(v, f) for v in cell["insets"]]
+                _scale_paragraphs(cell.get("paragraphs"), f)
+
+
+def original_deck_path(folder) -> Path:
+    return Path(folder) / "original_deck.json"
+
+
+def load_original_deck(folder) -> dict | None:
+    """변환 전(4:3) 원본 덱 사본. 있으면 되돌리기·다른 방식 재변환의 기준이 된다."""
+    if not folder:
+        return None
+    try:
+        p = original_deck_path(folder)
+        if not p.exists():
+            return None
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(d, dict) and d.get("slides"):
+            return d
+    except Exception:
+        return None
+    return None
+
+
+def clear_original_deck(folder) -> None:
+    try:
+        original_deck_path(folder).unlink()
+    except Exception:
+        pass
+
+
+def convert_deck_16x9(deck: dict, mode: str = "pad", folder=None,
+                      from_original: bool = True) -> dict:
+    """4:3(또는 16:10 등 비-16:9) 덱을 16:9(12192000×6858000) 덱으로 변환한 새 덱을 돌려준다.
+
+    - folder가 주어지면 처음 변환할 때 변환 전 원본을 `original_deck.json`에 보관한다.
+      이후 다른 방식으로 다시 변환하거나 `revert_deck_16x9()`로 되돌릴 때 이 원본을 쓴다
+      (변환을 거듭해도 좌표가 누적 변형되지 않는다).
+    - PNG 모드 덱(mode: "png", 슬라이드당 그림 1장)도 같은 규칙으로 변환된다.
+    """
+    mode = (mode or "pad").strip().lower()
+    if mode in ("1", "true", "yes", "on", "auto"):
+        mode = "pad"
+    if mode not in CONVERT_MODES:
+        raise ValueError("지원하지 않는 변환 방식입니다. (pad / stretch / fill 중 하나)")
+    base = load_original_deck(folder) if (folder and from_original) else None
+    if base is None:
+        base = copy.deepcopy(deck)
+        base.pop("aspect_converted", None)
+    info = aspect_info(base.get("width"), base.get("height"))
+    if info["is_16x9"]:
+        raise ValueError("이 PPT는 이미 16:9 비율이라 변환할 필요가 없습니다.")
+    w0, h0 = info["width"], info["height"]
+    prm = _convert_params(w0, h0, mode)
+    slides = copy.deepcopy(base.get("slides") or [])
+    for slide in slides:
+        if not isinstance(slide, dict):
+            continue
+        for sh in slide.get("shapes") or []:
+            try:
+                _transform_shape_16x9(sh, prm)
+            except Exception:
+                continue
+    new_deck = dict(base)
+    new_deck["slides"] = slides
+    new_deck["width"] = SLIDE_W16
+    new_deck["height"] = SLIDE_H16
+    new_deck["aspect_converted"] = {
+        "mode": mode,
+        "mode_label": CONVERT_MODES[mode],
+        "hint": CONVERT_HINTS[mode],
+        "from_width": w0,
+        "from_height": h0,
+        "from_label": info["label"],
+        "font_scale": round(float(prm["font"]), 4),
+        "at": time.time(),
+    }
+    if folder is not None and not original_deck_path(folder).exists():
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            orig = copy.deepcopy(base)
+            orig.pop("aspect_converted", None)
+            original_deck_path(folder).write_text(
+                json.dumps(orig, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    return new_deck
+
+
+def revert_deck_16x9(deck: dict, folder) -> dict:
+    """보관해 둔 4:3 원본으로 되돌린 덱을 돌려준다."""
+    orig = load_original_deck(folder)
+    if orig is None:
+        raise ValueError("4:3 원본이 보관되어 있지 않아 되돌릴 수 없습니다. 파일을 다시 등록해 주세요.")
+    out = copy.deepcopy(orig)
+    out.pop("aspect_converted", None)
+    out["id"] = deck.get("id") or out.get("id")
+    return out
