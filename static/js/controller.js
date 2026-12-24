@@ -12,6 +12,14 @@
   let currentImage = null;
   let styleTimer = null;
   let lastVideoConverting = false;
+  let lastVideoJobs = {};
+  let lastVideoJobKeys = '';
+  let lastVideoJobsDone = false;
+  // 성경 탭 상태
+  const BV = { versions: [], books: [], chapters: [], verses: [], templates: [], fonts: { system: [], uploaded: [] },
+               version: '', book: '', chapter: 1, compareMode: 'none', loaded: false, searchResults: [] };
+  let bibleTimer = null;
+  let bImportToken = null;
 
   // ------------------------------------------------------------ 공통
   async function api(path, opts) {
@@ -65,7 +73,7 @@
   }
 
   // ------------------------------------------------------------ 상태 반영
-  const SCREEN_LABEL = { standby: '대기화면', text: '자막', slide: 'PPT', image: '사진',
+  const SCREEN_LABEL = { standby: '대기화면', text: '자막', bible: '성경', slide: 'PPT', image: '사진',
                          video: '동영상', youtube: '유튜브', blank: '배경만',
                          powerpoint: 'PowerPoint' };
 
@@ -91,6 +99,12 @@
         sub = '자막' + chunk + (t.kind === 'lyrics' ? ' · 찬양' : t.kind === 'order' ? ' · 예배순서' : '') +
           (t.stanza ? ' · ' + t.stanza : '');
       }
+    } else if (s.screen === 'bible') {
+      const b = s.bible || {};
+      now = b.title || '성경';
+      const cmp = b.compare_mode && b.compare_mode !== 'none'
+        ? ' · ' + (b.version_name || '') + ' vs ' + (b.compare_name || '') : ' · ' + (b.version_name || '');
+      sub = '성경' + cmp + (b.slide_count > 1 ? ' (' + ((b.index || 0) + 1) + '/' + b.slide_count + ')' : '');
     } else if (s.screen === 'slide') {
       now = 'PPT ' + (s.slide.index + 1) + ' / ' + s.slide.total;
       sub = s.slide.name || '';
@@ -124,6 +138,28 @@
       else toast('동영상을 H.264로 변환해 재생했습니다.', 'ok');
     }
     lastVideoConverting = !!v.converting;
+    // 업로드한 동영상의 백그라운드 변환 진행률 배지 갱신
+    const vj = s.video_jobs || {};
+    const vkeys = Object.keys(vj).filter((k) => vj[k] && vj[k].status === 'converting').sort().join('|');
+    if (vkeys !== lastVideoJobKeys) {
+      const before = lastVideoJobKeys ? lastVideoJobKeys.split('|') : [];
+      const nowKeys = vkeys ? vkeys.split('|') : [];
+      const newJobs = nowKeys.some((k) => before.indexOf(k) < 0);
+      const finished = before.some((k) => nowKeys.indexOf(k) < 0);
+      if (finished) {
+        // 변환이 끝난 동영상이 있으면 라이브러리를 다시 불러온다(주소가 _h264.mp4로 바뀜)
+        loadLibrary().then(() => { if (!lastVideoJobsDone) { lastVideoJobsDone = true; toast('동영상 변환이 끝났습니다.', 'ok'); setTimeout(() => { lastVideoJobsDone = false; }, 4000); } });
+      } else if (newJobs) {
+        // 다른 곳(휴대폰 등)에서 올려 변환이 시작된 경우에도 목록에 바로 보이게 한다
+        loadLibrary();
+      }
+      lastVideoJobKeys = vkeys;
+    }
+    lastVideoJobs = vj;
+    paintVideoJobs();
+    if (ST && $('bPosInfo') && s.bible && s.bible.slide_count) {
+      $('bPosInfo').textContent = ((s.bible.index || 0) + 1) + ' / ' + s.bible.slide_count;
+    }
     $('videoToggle').textContent = v.playing ? '⏸' : '▶';
     $('videoVol').value = Math.round((v.volume == null ? 0.9 : v.volume) * 100);
     $('videoRepeat').checked = !!v.repeat;
@@ -170,6 +206,7 @@
     document.querySelectorAll('.panel').forEach((p) => p.classList.toggle('active', p.dataset.panel === tab));
     document.body.classList.toggle('tab-ppt', tab === 'ppt');
     if (tab === 'ppt') { loadDecks(); setTimeout(fitCanvas, 80); }
+    if (tab === 'bible') ensureBibleLoaded();
     setTimeout(fitCanvas, 120);
   }
 
@@ -361,7 +398,11 @@
       });
       tr.querySelector('[data-act="show"]').addEventListener('click', async () => {
         await saveOrder(true);
-        await doAction('text.show', { kind: 'order', item_id: o.id, chunk: 0 });
+        if (o.ref) {
+          await doAction('bible.show', { ref: o.ref, version: o.version || undefined });
+        } else {
+          await doAction('text.show', { kind: 'order', item_id: o.id, chunk: 0 });
+        }
       });
       tr.querySelector('[data-act="up"]').addEventListener('click', () => moveOrder(i, -1));
       tr.querySelector('[data-act="down"]').addEventListener('click', () => moveOrder(i, 1));
@@ -791,14 +832,16 @@
     const fd = new FormData();
     for (const f of files) fd.append('file', f);
     toast(kind === 'video'
-      ? files.length + '개 동영상을 올리는 중... (H.265는 H.264로 자동 변환되어 시간이 걸릴 수 있습니다)'
+      ? files.length + '개 동영상을 등록하는 중... (H.265 영상은 등록 후 백그라운드에서 H.264로 변환합니다)'
       : files.length + '개 파일을 올리는 중...');
     try {
       const r = await fetch('/api/upload?kind=' + kind, { method: 'POST', body: fd }).then((x) => x.json());
       if (!r.ok) throw new Error(r.error || '업로드 실패');
       await loadLibrary();
       if (done) done(r.items);
-      if (kind === 'video' && r.converted) {
+      if (kind === 'video' && r.converting) {
+        toast('동영상 ' + files.length + '개를 등록했습니다. H.265 등은 백그라운드에서 H.264로 변환 중입니다.', 'ok');
+      } else if (kind === 'video' && r.converted) {
         toast('H.265 영상 ' + r.converted + '개를 H.264로 변환해 등록했습니다.', 'ok');
       } else {
         toast(files.length + '개 파일을 등록했습니다.', 'ok');
@@ -875,18 +918,46 @@
   });
 
   // ------------------------------------------------------------ 동영상
+  function videoJobFor(url) {
+    const j = (ST && ST.video_jobs) || {};
+    const hit = j[url];
+    if (hit && hit.status === 'converting') return hit;
+    return null;
+  }
+  function paintVideoJobs() {
+    document.querySelectorAll('#videoGrid .pcard[data-url]').forEach((card) => {
+      const u = card.dataset.url;
+      const label = card.querySelector('.vtag');
+      if (!label) return;
+      const job = videoJobFor(u);
+      if (job) {
+        const pct = job.pct || 0;
+        label.innerHTML = '<span style="color:#ffb454">⏳ 변환 중 ' + pct + '%</span>';
+        card.classList.add('converting');
+      } else {
+        card.classList.remove('converting');
+        const it = LIB.video.find((x) => x.url === u);
+        if (it && it.converted) label.innerHTML = '<span style="color:#7fe0a0">H.264 변환됨</span>';
+        else if (it && (it.needs_convert || it.warning)) label.innerHTML = '<span style="color:#ffb454">⚠ H.265 변환 필요</span>';
+        else if (it && it.codec) label.innerHTML = '<span style="color:#7c8ba6">' + escapeHtml(it.codec) + '</span>';
+        else label.innerHTML = '';
+      }
+    });
+  }
   function renderVideo() {
     const grid = $('videoGrid');
     grid.innerHTML = '';
     LIB.video.forEach((it) => {
       const card = document.createElement('div');
       card.className = 'pcard';
+      card.dataset.id = it.id;
+      card.dataset.url = it.url || '';
       card.style.padding = '10px';
-      const tag = it.converted ? ' · <span style="color:#7fe0a0">H.264 변환됨</span>'
-        : (it.needs_convert || it.warning ? ' · <span style="color:#ffb454">⚠ H.265 변환 필요</span>' : '');
-      card.innerHTML = '<div class="pname">🎞️ ' + escapeHtml(it.name) + tag + '</div>' +
+      const job = videoJobFor(it.url || '');
+      card.innerHTML = '<div class="pname">🎞️ ' + escapeHtml(it.name) + ' <span class="vtag"></span></div>' +
         '<div class="prow" style="margin-top:8px"><button class="btn small primary" data-a="play">▶ 재생</button>' +
         '<button class="btn small danger" data-a="del">삭제</button></div>';
+      if (job) card.classList.add('converting');
       card.querySelector('[data-a="play"]').addEventListener('click', () =>
         doAction('video.load', { url: it.url, name: it.name, autoplay: true }));
       card.querySelector('[data-a="del"]').addEventListener('click', async () => {
@@ -897,6 +968,7 @@
       grid.appendChild(card);
     });
     if (!LIB.video.length) grid.innerHTML = '<div class="drop" style="grid-column:1/-1">등록된 동영상이 없습니다.</div>';
+    paintVideoJobs();
   }
   $('videoFile').addEventListener('change', (e) => { uploadMany('video', e.target.files); e.target.value = ''; });
   $('videoToggle').addEventListener('click', () => doAction('video.toggle'));
@@ -1111,6 +1183,610 @@
     el.addEventListener('click', () => $('styleModal').classList.remove('open'));
   });
 
+  // ------------------------------------------------------------ 성경
+  const B_NUM = {
+    bBodySize: ['body_size', (v) => v], bTitleSize: ['title_size', (v) => v],
+    bLineHeight: ['line_height', (v) => v], bLetterSpacing: ['letter_spacing', (v) => v],
+    bOutlineWidth: ['outline_width', (v) => v],
+    bX: ['x', (v) => v], bY: ['y', (v) => v], bWidth: ['width', (v) => v],
+    bPadTop: ['pad_top', (v) => v], bPadBottom: ['pad_bottom', (v) => v],
+    bPadLeft: ['pad_left', (v) => v], bPadRight: ['pad_right', (v) => v],
+    bBgBoxOpacity: ['bg_box_opacity', (v) => v], bBgBoxBlur: ['bg_box_blur', (v) => v],
+    bBgBoxRadius: ['bg_box_radius', (v) => v], bBgDim: ['bg_dim', (v) => v],
+    bCompareScale: ['compare_scale', (v) => Math.round(Number(v) * 100) + '%'],
+  };
+  const B_CHECK = {
+    bBold: 'bold', bTitleBold: 'title_bold', bOutline: 'outline', bShadow: 'shadow',
+    bBgBox: 'bg_box', bCompareLabel: 'compare_label',
+  };
+  const B_COLOR = { bColor: 'color', bTitleColor: 'title_color', bBg: 'bg', bBgBoxColor: 'bg_box_color', bCompareColor: 'compare_color' };
+  const POS9 = {
+    tl: { x: 5, y: 6, width: 90, align: 'left', valign: 'top' },
+    tc: { x: 6, y: 6, width: 88, align: 'center', valign: 'top' },
+    tr: { x: 5, y: 6, width: 90, align: 'right', valign: 'top' },
+    ml: { x: 5, y: 6, width: 90, align: 'left', valign: 'middle' },
+    mc: { x: 6, y: 6, width: 88, align: 'center', valign: 'middle' },
+    mr: { x: 5, y: 6, width: 90, align: 'right', valign: 'middle' },
+    bl: { x: 5, y: 6, width: 90, align: 'left', valign: 'bottom' },
+    bc: { x: 6, y: 6, width: 88, align: 'center', valign: 'bottom' },
+    br: { x: 5, y: 6, width: 90, align: 'right', valign: 'bottom' },
+  };
+  function bibleCfg() {
+    if (!LIB.bible || typeof LIB.bible !== 'object') {
+      LIB.bible = { settings: {}, style: {}, templates: [], favorites: [], recent: [] };
+    }
+    LIB.bible.settings = LIB.bible.settings || {};
+    LIB.bible.style = LIB.bible.style || {};
+    LIB.bible.favorites = LIB.bible.favorites || [];
+    LIB.bible.recent = LIB.bible.recent || [];
+    return LIB.bible;
+  }
+  function opt(sel, value, text) {
+    const o = document.createElement('option');
+    o.value = value; o.textContent = text;
+    sel.appendChild(o);
+    return o;
+  }
+  function hex6(c, def) {
+    const s = String(c || def || '#ffffff').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s : (/^#[0-9a-fA-F]{3}$/.test(s) ? '#' + s.slice(1).split('').map((x) => x + x).join('') : (def || '#ffffff'));
+  }
+  async function loadBibleFonts() {
+    try {
+      const r = await api('/api/bible/fonts');
+      BV.fonts = { system: r.system || [], uploaded: r.uploaded || [] };
+    } catch (e) { BV.fonts = { system: ['Malgun Gothic', 'Batang', 'Gulim', 'Dotum', 'Noto Sans KR', 'NanumGothic'], uploaded: [] }; }
+  }
+  function fillFontOptions(st) {
+    const sel = $('bFont'); if (!sel) return;
+    sel.innerHTML = '';
+    const sys = document.createElement('optgroup'); sys.label = '시스템 글꼴';
+    const names = (BV.fonts.system || []).slice();
+    const cur = (st && st.font) || 'Malgun Gothic';
+    if (names.indexOf(cur) < 0 && !(st && st.font_file)) names.unshift(cur);
+    names.forEach((n) => { const o = document.createElement('option'); o.value = 'sys:' + n; o.textContent = n; sys.appendChild(o); });
+    sel.appendChild(sys);
+    if ((BV.fonts.uploaded || []).length) {
+      const up = document.createElement('optgroup'); up.label = '올린 글꼴';
+      BV.fonts.uploaded.forEach((u) => { const o = document.createElement('option'); o.value = 'up:' + u.file; o.textContent = u.name; up.appendChild(o); });
+      sel.appendChild(up);
+    }
+    if (st && st.font_file) sel.value = 'up:' + st.font_file;
+    else sel.value = 'sys:' + cur;
+    if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+  }
+  function fillBibleImageOptions(st) {
+    const sel = $('bBgImage'); if (!sel) return;
+    const cur = (st && st.bg_image) || '';
+    sel.innerHTML = '<option value="">(사진 없음)</option>';
+    (LIB.images || []).forEach((it) => opt(sel, it.url, '🖼 ' + it.name));
+    if (cur && !Array.from(sel.options).some((o) => o.value === cur)) opt(sel, cur, '🖼 ' + cur.split('/').pop());
+    sel.value = cur;
+  }
+  async function loadBibleVersions(selectId) {
+    const r = await api('/api/bible/versions');
+    BV.versions = r.versions || [];
+    const sel = $('bVersion'), csel = $('bCompareVersion'), scope = $('bSearchScope');
+    sel.innerHTML = ''; csel.innerHTML = '';
+    scope.innerHTML = '<option value="all">전체 역본</option>';
+    BV.versions.forEach((v) => {
+      opt(sel, v.id, v.name + (v.builtin ? '' : ' (추가)'));
+      opt(csel, v.id, v.name + (v.builtin ? '' : ' (추가)'));
+      opt(scope, v.id, v.name + (v.builtin ? '' : ' (추가)'));
+    });
+    const want = selectId || $('bVersion').value || (bibleCfg().settings.version) || 'NKRV';
+    if (Array.from(sel.options).some((o) => o.value === want)) sel.value = want;
+    const cs = bibleCfg().settings.compare_version || 'NKT';
+    if (Array.from(csel.options).some((o) => o.value === cs)) csel.value = cs;
+    updateBibleVersionInfo();
+  }
+  function updateBibleVersionInfo() {
+    const v = BV.versions.find((x) => x.id === $('bVersion').value);
+    $('bVersionInfo').textContent = v ? (v.books + '권 ' + v.chapters + '장 ' + v.verses.toLocaleString() + '절 · ' + (v.builtin ? '기본 내장' : '직접 추가')) : '';
+    $('bVersionDelete').disabled = !!(v && v.builtin);
+    $('bVersionDelete').title = (v && v.builtin) ? '기본 역본은 삭제할 수 없습니다(이름 변경은 가능)' : '역본 삭제';
+  }
+  async function loadBibleBooks(version) {
+    const r = await api('/api/bible/books?version=' + encodeURIComponent(version));
+    BV.version = r.version || version;
+    BV.books = r.books || [];
+    const sel = $('bBook'); const cur = sel.value;
+    sel.innerHTML = '';
+    BV.books.forEach((b) => opt(sel, b.id, b.name));
+    if (cur && BV.books.some((b) => b.id === cur)) sel.value = cur;
+    else if (BV.books.length) sel.value = BV.books[0].id;
+  }
+  async function loadBibleChapters(version, book) {
+    const r = await api('/api/bible/chapters?version=' + encodeURIComponent(version) + '&book=' + encodeURIComponent(book));
+    BV.chapters = r.chapters || [];
+    const sel = $('bChapter'); const cur = sel.value;
+    sel.innerHTML = '';
+    BV.chapters.forEach((c) => opt(sel, String(c.chapter), c.chapter + '장'));
+    if (cur && BV.chapters.some((c) => String(c.chapter) === cur)) sel.value = cur;
+    else if (BV.chapters.length) sel.value = '1';
+  }
+  async function loadBibleVerses(version, book, chapter) {
+    const r = await api('/api/bible/verses?version=' + encodeURIComponent(version) + '&book=' + encodeURIComponent(book) + '&chapter=' + chapter);
+    BV.verses = r.verses || [];
+    const s1 = $('bVerse'), s2 = $('bVerseEnd');
+    const c1 = s1.value, c2 = s2.value;
+    s1.innerHTML = ''; s2.innerHTML = '';
+    BV.verses.forEach((v) => { opt(s1, String(v.verse), String(v.verse)); opt(s2, String(v.verse), String(v.verse)); });
+    if (c1 && BV.verses.some((v) => String(v.verse) === c1)) s1.value = c1; else if (BV.verses.length) s1.value = '1';
+    if (c2 && BV.verses.some((v) => String(v.verse) === c2)) s2.value = c2; else s2.value = s1.value;
+  }
+  function biblePickers() {
+    return {
+      version: $('bVersion').value, book: $('bBook').value, chapter: Number($('bChapter').value) || 1,
+      verse: Number($('bVerse').value) || 1, verse_end: Number($('bVerseEnd').value) || Number($('bVerse').value) || 1,
+      per_slide: $('bPerSlide').value, ref_style: $('bRefStyle').value,
+      show_version: $('bShowVersion').checked, compare_mode: bibleCfg().settings.compare_mode || 'none',
+      compare_version: $('bCompareVersion').value,
+    };
+  }
+  function updateBiblePreview() {
+    const box = $('bSelPreview'); if (!box) return;
+    const p = biblePickers();
+    const v1 = Math.min(p.verse, p.verse_end), v2 = Math.max(p.verse, p.verse_end);
+    const lines = (BV.verses || []).filter((v) => v.verse >= v1 && v.verse <= v2 && v.text).map((v) => v.text);
+    const bookName = ($('bBook').selectedOptions[0] || {}).textContent || '';
+    const ref = bookName + ' ' + p.chapter + ':' + v1 + (v2 > v1 ? '-' + v2 : '');
+    const cmp = p.compare_mode !== 'none' ? '<div class="cmp">비교 역본: ' + escapeHtml(($('bCompareVersion').selectedOptions[0] || {}).textContent || '') + ' · ' + (p.compare_mode === 'vertical' ? '상/하' : '좌/우') + '</div>' : '';
+    box.innerHTML = '<span class="ref">' + escapeHtml(ref) + '</span>' + (lines.length ? lines.map(escapeHtml).join('<br>') : '<span class="muted">이 절에는 본문이 없습니다.</span>') + cmp;
+  }
+  function fillBibleSettings() {
+    const s = bibleCfg().settings;
+    $('bPerSlide').value = String(s.per_slide || '1');
+    $('bRefStyle').value = s.ref_style || 'full';
+    $('bShowVersion').checked = !!s.show_version;
+    if (Array.from($('bCompareVersion').options).some((o) => o.value === s.compare_version)) $('bCompareVersion').value = s.compare_version;
+    const m = (s.compare_mode && ['none', 'vertical', 'horizontal'].indexOf(s.compare_mode) >= 0) ? s.compare_mode : 'none';
+    BV.compareMode = m;
+    document.querySelectorAll('#bCompareMode button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+  }
+  function setRangeLabel(id, val, suffix) {
+    const lab = $(id + 'V');
+    if (lab) lab.textContent = String(val) + (suffix || '');
+  }
+  function fillBibleStyle() {
+    const st = bibleCfg().style;
+    Object.keys(B_NUM).forEach((id) => {
+      const el = $(id); if (!el) return;
+      const [key, fmt] = B_NUM[id];
+      const v = st[key];
+      if (v != null && v !== '') el.value = v;
+      const lab = $(id + 'V'); if (lab) lab.textContent = fmt(el.value);
+    });
+    Object.keys(B_CHECK).forEach((id) => { const el = $(id); if (el) el.checked = !!st[B_CHECK[id]]; });
+    Object.keys(B_COLOR).forEach((id) => { const el = $(id); if (el) el.value = hex6(st[B_COLOR[id]]); });
+    if ($('bAlign')) $('bAlign').value = st.align || 'center';
+    if ($('bValign')) $('bValign').value = st.valign || 'middle';
+    if ($('bBgType')) $('bBgType').value = st.bg_type || 'gradient';
+    fillFontOptions(st);
+    fillBibleImageOptions(st);
+    $('bPosV').textContent = 'X ' + Math.round(st.x == null ? 0 : st.x) + '% · Y ' + Math.round(st.y == null ? 0 : st.y) + '%';
+  }
+  function collectBibleStyle() {
+    const st = {};
+    Object.keys(B_NUM).forEach((id) => { const el = $(id); if (el) st[B_NUM[id][0]] = Number(el.value); });
+    Object.keys(B_CHECK).forEach((id) => { const el = $(id); if (el) st[B_CHECK[id]] = el.checked; });
+    Object.keys(B_COLOR).forEach((id) => { const el = $(id); if (el) st[B_COLOR[id]] = el.value; });
+    if ($('bAlign')) st.align = $('bAlign').value;
+    if ($('bValign')) st.valign = $('bValign').value;
+    if ($('bBgType')) st.bg_type = $('bBgType').value;
+    if ($('bBgImage')) st.bg_image = $('bBgImage').value || '';
+    const fv = $('bFont') ? $('bFont').value : '';
+    if (fv.indexOf('sys:') === 0) { st.font = fv.slice(4); st.font_file = ''; }
+    else if (fv.indexOf('up:') === 0) {
+      const file = fv.slice(3);
+      const u = (BV.fonts.uploaded || []).find((x) => x.file === file);
+      st.font_file = file; st.font = u ? u.name : file.replace(/\.[^.]+$/, '');
+    }
+    return st;
+  }
+  function collectBibleSettings() {
+    return {
+      version: $('bVersion').value, compare_version: $('bCompareVersion').value,
+      compare_mode: bibleCfg().settings.compare_mode || 'none',
+      per_slide: $('bPerSlide').value, show_version: $('bShowVersion').checked,
+      ref_style: $('bRefStyle').value,
+    };
+  }
+  function scheduleBibleUpdate(ms) {
+    clearTimeout(bibleTimer);
+    bibleTimer = setTimeout(pushBibleUpdateNow, ms == null ? 150 : ms);
+  }
+  async function pushBibleUpdateNow() {
+    clearTimeout(bibleTimer);
+    const cfg = bibleCfg();
+    const st = collectBibleStyle(); const se = collectBibleSettings();
+    cfg.style = Object.assign({}, cfg.style, st);
+    cfg.settings = Object.assign({}, cfg.settings, se);
+    try {
+      const r = await doAction('bible.update', { style: st, settings: se });
+      if (r && r.bible && r.bible.slide_count && ST && ST.bible) { /* state applied in doAction */ }
+    } catch (e) {}
+  }
+  async function refreshBibleConfig() {
+    const r = await api('/api/bible/templates');
+    const cfg = bibleCfg();
+    cfg.settings = r.settings || cfg.settings; cfg.style = r.style || cfg.style;
+    cfg.favorites = r.favorites || []; cfg.recent = r.recent || [];
+    BV.templates = r.templates || [];
+    renderBibleTemplates(); renderBibleFavorites(); renderBibleRecent();
+    fillBibleSettings();
+    fillBibleStyle();
+  }
+  function renderBibleTemplates() {
+    const sel = $('bTemplate'); if (!sel) return;
+    const cur = bibleCfg().settings.template_id || '';
+    sel.innerHTML = '';
+    BV.templates.forEach((t) => opt(sel, t.id, t.name + (t.builtin ? '' : ' ★')));
+    if (Array.from(sel.options).some((o) => o.value === cur)) sel.value = cur;
+    updateBibleTemplateDesc();
+  }
+  function updateBibleTemplateDesc() {
+    const t = BV.templates.find((x) => x.id === $('bTemplate').value);
+    $('bTemplateDesc').textContent = t ? (t.desc || '') : '';
+    $('bTplDel').disabled = !!(t && t.builtin);
+  }
+  function renderBibleFavorites() {
+    const box = $('bFavList'); if (!box) return;
+    box.innerHTML = '';
+    (bibleCfg().favorites || []).forEach((f) => {
+      const el = document.createElement('div'); el.className = 'bli';
+      el.innerHTML = '<button class="x" title="즐겨찾기에서 빼기">✕</button><b>' + escapeHtml(f.ref) + '</b><span>' + escapeHtml((f.version_name || f.version || '')) + '</span>';
+      el.addEventListener('click', async (e) => {
+        if (e.target.classList.contains('x')) {
+          e.stopPropagation();
+          try { await doAction('bible.favorite.remove', { id: f.id }); await refreshBibleConfig(); } catch (err) {}
+          return;
+        }
+        bibleJump(f.ref, f.version);
+      });
+      box.appendChild(el);
+    });
+    if (!(bibleCfg().favorites || []).length) box.innerHTML = '<div class="empty">⭐ 현재 구절을 즐겨찾기에 넣어 보세요.</div>';
+  }
+  function renderBibleRecent() {
+    const box = $('bRecentList'); if (!box) return;
+    box.innerHTML = '';
+    (bibleCfg().recent || []).forEach((f) => {
+      const el = document.createElement('div'); el.className = 'bli';
+      el.innerHTML = '<b>' + escapeHtml(f.ref) + '</b><span>' + escapeHtml(f.version_name || f.version || '') + '</span>';
+      el.addEventListener('click', () => bibleJump(f.ref, f.version));
+      box.appendChild(el);
+    });
+    if (!(bibleCfg().recent || []).length) box.innerHTML = '<div class="empty">최근 송출한 구절이 없습니다.</div>';
+  }
+  async function syncBibleSelectors(b) {
+    if (!b || !b.book) return;
+    if ($('bVersion').value !== b.version) {
+      if (Array.from($('bVersion').options).some((o) => o.value === b.version)) $('bVersion').value = b.version;
+      await loadBibleBooks(b.version);
+    }
+    if (!$('bBook').value || $('bBook').value !== b.book) $('bBook').value = b.book;
+    await loadBibleChapters(b.version, b.book);
+    $('bChapter').value = String(b.chapter);
+    await loadBibleVerses(b.version, b.book, b.chapter);
+    $('bVerse').value = String(b.verse);
+    $('bVerseEnd').value = String(b.verse_end || b.verse);
+    updateBiblePreview();
+    updateBibleVersionInfo();
+  }
+  async function bibleJump(q, version) {
+    q = String(q || '').trim();
+    if (!q) return;
+    const cfg = bibleCfg(); const s = cfg.settings || {};
+    try {
+      const payload = { ref: q, compare_mode: s.compare_mode || 'none', compare_version: s.compare_version || 'NKT',
+                        per_slide: s.per_slide || '1', show_version: !!s.show_version, ref_style: s.ref_style || 'full' };
+      if (version) payload.version = version;
+      const r = await doAction('bible.show', payload);
+      if (r.state && r.state.bible) await syncBibleSelectors(r.state.bible);
+      toast('성경 송출: ' + ((r.bible && r.bible.title) || q), 'ok');
+    } catch (e) {}
+  }
+  async function bibleShowFromPickers() {
+    const p = biblePickers();
+    if (!p.book || !p.chapter) { toast('책과 장을 먼저 고르세요.', 'err'); return; }
+    const v1 = Math.min(p.verse, p.verse_end), v2 = Math.max(p.verse, p.verse_end);
+    const st = collectBibleStyle(); const se = collectBibleSettings();
+    const cfg = bibleCfg(); cfg.style = Object.assign({}, cfg.style, st); cfg.settings = Object.assign({}, cfg.settings, se);
+    try {
+      const r = await doAction('bible.show', {
+        version: p.version, book: p.book, chapter: p.chapter, verse: v1, verse_end: v2,
+        per_slide: p.per_slide, compare_mode: p.compare_mode, compare_version: p.compare_version,
+        show_version: p.show_version, ref_style: p.ref_style, style: st,
+      });
+      if (r.state && r.state.bible) {
+        $('bVerse').value = String(v1); $('bVerseEnd').value = String(v2);
+        $('bPosInfo').textContent = ((r.state.bible.index || 0) + 1) + ' / ' + r.state.bible.slide_count;
+        renderBibleRecent();
+      }
+      toast('성경 송출: ' + ((r.bible && r.bible.ref) || ''), 'ok');
+    } catch (e) {}
+  }
+  async function ensureBibleLoaded() {
+    if (BV.loaded) { updateBiblePreview(); return; }
+    BV.loaded = true;
+    try {
+      await loadBibleFonts();
+      await refreshBibleConfig();
+      await loadBibleVersions();
+      const stB = (ST && ST.bible && ST.bible.book) ? ST.bible : null;
+      const cfg = bibleCfg();
+      const version = stB ? stB.version : (cfg.settings.version || 'NKRV');
+      if (Array.from($('bVersion').options).some((o) => o.value === version)) $('bVersion').value = version;
+      await loadBibleBooks(version);
+      const book = stB ? stB.book : ($('bBook').value || 'GEN');
+      if (Array.from($('bBook').options).some((o) => o.value === book)) $('bBook').value = book;
+      await loadBibleChapters(version, book);
+      $('bChapter').value = String(stB ? stB.chapter : 1);
+      await loadBibleVerses(version, book, Number($('bChapter').value) || 1);
+      $('bVerse').value = String(stB ? stB.verse : 1);
+      $('bVerseEnd').value = String(stB ? (stB.verse_end || stB.verse) : 1);
+      updateBibleVersionInfo();
+      updateBiblePreview();
+      fillBibleSettings();
+      fillBibleStyle();
+    } catch (e) { BV.loaded = false; }
+  }
+  // --- 성경 이벤트
+  $('bVersion').addEventListener('change', async () => {
+    const v = $('bVersion').value; BV.loaded = true;
+    try {
+      await loadBibleBooks(v);
+      await loadBibleChapters(v, $('bBook').value);
+      $('bChapter').value = '1';
+      await loadBibleVerses(v, $('bBook').value, 1);
+      $('bVerse').value = '1'; $('bVerseEnd').value = '1';
+      updateBibleVersionInfo(); updateBiblePreview(); pushBibleUpdateNow();
+    } catch (e) { toast('역본을 불러오지 못했습니다: ' + e.message, 'err'); }
+  });
+  $('bBook').addEventListener('change', async () => {
+    const v = $('bVersion').value, b = $('bBook').value;
+    await loadBibleChapters(v, b); $('bChapter').value = '1';
+    await loadBibleVerses(v, b, 1); $('bVerse').value = '1'; $('bVerseEnd').value = '1';
+    updateBiblePreview();
+  });
+  $('bChapter').addEventListener('change', async () => {
+    const v = $('bVersion').value, b = $('bBook').value, c = Number($('bChapter').value) || 1;
+    await loadBibleVerses(v, b, c); $('bVerse').value = '1'; $('bVerseEnd').value = '1';
+    updateBiblePreview();
+  });
+  ['bVerse', 'bVerseEnd'].forEach((id) => $(id).addEventListener('change', updateBiblePreview));
+  $('bQuickGo').addEventListener('click', () => bibleJump($('bQuick').value));
+  $('bQuick').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); bibleJump($('bQuick').value); } });
+  $('bShow').addEventListener('click', bibleShowFromPickers);
+  $('bClear').addEventListener('click', () => doAction('bible.clear').catch(() => {}));
+  $('bPrev').addEventListener('click', async () => { try { await doAction('bible.prev'); } catch (e) {} });
+  $('bNext').addEventListener('click', async () => { try { await doAction('bible.next'); } catch (e) {} });
+  $('bPerSlide').addEventListener('change', () => { updateBiblePreview(); pushBibleUpdateNow(); });
+  $('bRefStyle').addEventListener('change', () => pushBibleUpdateNow());
+  $('bShowVersion').addEventListener('change', () => pushBibleUpdateNow());
+  $('bCompareVersion').addEventListener('change', () => { updateBiblePreview(); pushBibleUpdateNow(); });
+  document.querySelectorAll('#bCompareMode button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.m;
+      bibleCfg().settings.compare_mode = m; BV.compareMode = m;
+      document.querySelectorAll('#bCompareMode button').forEach((b) => b.classList.toggle('on', b === btn));
+      updateBiblePreview();
+      pushBibleUpdateNow();
+    });
+  });
+  // 범위/체크/색/셀렉트 → 스타일 갱신
+  Object.keys(B_NUM).forEach((id) => {
+    const el = $(id); if (!el) return;
+    el.addEventListener('input', () => {
+      const lab = $(id + 'V'); if (lab) lab.textContent = B_NUM[id][1](el.value);
+      if (id === 'bX' || id === 'bY') $('bPosV').textContent = 'X ' + Math.round(Number($('bX').value)) + '% · Y ' + Math.round(Number($('bY').value)) + '%';
+      scheduleBibleUpdate(140);
+    });
+  });
+  Object.keys(B_CHECK).forEach((id) => { const el = $(id); if (el) el.addEventListener('change', () => scheduleBibleUpdate(60)); });
+  Object.keys(B_COLOR).forEach((id) => { const el = $(id); if (el) el.addEventListener('input', () => scheduleBibleUpdate(140)); });
+  ['bAlign', 'bValign', 'bBgType', 'bFont', 'bBgImage'].forEach((id) => { const el = $(id); if (el) el.addEventListener('change', () => scheduleBibleUpdate(40)); });
+  document.querySelectorAll('#bPad9 button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pos = POS9[btn.dataset.pos]; if (!pos) return;
+      const st = collectBibleStyle();
+      Object.assign(st, pos);
+      const cfg = bibleCfg(); cfg.style = Object.assign({}, cfg.style, st);
+      fillBibleStyle();
+      pushBibleUpdateNow();
+    });
+  });
+  // 템플릿
+  $('bTemplate').addEventListener('change', updateBibleTemplateDesc);
+  $('bTplApply').addEventListener('click', async () => {
+    const id = $('bTemplate').value; if (!id) return;
+    try {
+      const r = await doAction('bible.template.apply', { id });
+      await refreshBibleConfig();
+      if (r.state) applyState(r.state);
+      toast('템플릿을 적용했습니다: ' + ((r.template && r.template.name) || ''), 'ok');
+    } catch (e) {}
+  });
+  $('bTplSave').addEventListener('click', async () => {
+    const name = prompt('템플릿 이름', '내 성경 템플릿');
+    if (name === null) return;
+    try {
+      const r = await doAction('bible.template.save', { name: name.trim() || '내 성경 템플릿', style: collectBibleStyle() });
+      await refreshBibleConfig();
+      if (r.template) $('bTemplate').value = r.template.id;
+      updateBibleTemplateDesc();
+      toast('템플릿을 저장했습니다: ' + ((r.template && r.template.name) || ''), 'ok');
+    } catch (e) {}
+  });
+  $('bTplDel').addEventListener('click', async () => {
+    const id = $('bTemplate').value;
+    const t = BV.templates.find((x) => x.id === id);
+    if (!t) return;
+    if (t.builtin) { toast('기본 템플릿은 삭제할 수 없습니다.', 'err'); return; }
+    if (!confirm('템플릿 "' + t.name + '"을(를) 삭제할까요?')) return;
+    try {
+      await doAction('bible.template.delete', { id });
+      await refreshBibleConfig();
+      toast('템플릿을 삭제했습니다.');
+    } catch (e) {}
+  });
+  // 즐겨찾기
+  $('bFavAdd').addEventListener('click', async () => {
+    try {
+      let payload = { from_state: true };
+      if (!(ST && ST.bible && ST.bible.ref_full)) {
+        const p = biblePickers();
+        payload = { version: p.version, book: p.book, chapter: p.chapter,
+                    verse: Math.min(p.verse, p.verse_end), verse_end: Math.max(p.verse, p.verse_end) };
+      }
+      const r = await doAction('bible.favorite.add', payload);
+      await refreshBibleConfig();
+      toast('즐겨찾기에 넣었습니다: ' + ((r.favorite && r.favorite.ref) || ''), 'ok');
+    } catch (e) {}
+  });
+  // 검색
+  async function runBibleSearch() {
+    const q = $('bSearchQ').value.trim(); if (!q) return;
+    const scope = $('bSearchScope').value || 'all';
+    const box = $('bSearchResults');
+    box.innerHTML = '<div class="empty">검색 중...</div>';
+    try {
+      const r = await api('/api/bible/search?q=' + encodeURIComponent(q) + '&version=' + encodeURIComponent(scope) + '&limit=80');
+      BV.searchResults = r.results || [];
+      box.innerHTML = '';
+      BV.searchResults.forEach((res) => {
+        const el = document.createElement('div'); el.className = 'bli';
+        el.innerHTML = '<b>' + escapeHtml(res.ref) + ' <span style="color:#8fa1c2;font-weight:400">' + escapeHtml(res.version_name) + '</span></b><span>' + escapeHtml(res.text) + '</span>';
+        el.addEventListener('click', () => bibleJump(res.ref, res.version));
+        box.appendChild(el);
+      });
+      if (!BV.searchResults.length) box.innerHTML = '<div class="empty">검색 결과가 없습니다.</div>';
+    } catch (e) { box.innerHTML = '<div class="empty">검색 실패: ' + escapeHtml(e.message) + '</div>'; }
+  }
+  $('bSearchBtn').addEventListener('click', runBibleSearch);
+  $('bSearchQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runBibleSearch(); } });
+  // 배경 사진 업로드
+  $('bBgFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const item = await uploadOne('image', f);
+    if (item) {
+      await loadLibrary();
+      const st = Object.assign({}, bibleCfg().style, collectBibleStyle(), { bg_image: item.url, bg_type: 'image' });
+      bibleCfg().style = st;
+      fillBibleStyle();
+      await pushBibleUpdateNow();
+      toast('성경 배경 사진을 연결했습니다.', 'ok');
+    }
+    e.target.value = '';
+  });
+  // 복사 / 순서 추가 / PPTX
+  $('bCopy').addEventListener('click', async () => {
+    const b = ST && ST.bible;
+    let text = '';
+    if (b && b.ref_full && b.slides && b.slides.length) {
+      text = (b.primary_label ? b.primary_label + ' ' : '') + b.title + '\n' + (b.lines || []).join('\n');
+      if (b.compare_mode && b.compare_mode !== 'none') {
+        text += '\n\n' + (b.compare_label || ('[' + (b.compare_name || '') + ']')) + '\n' + (b.compare_lines || []).join('\n');
+      }
+    } else {
+      text = $('bSelPreview').innerText;
+    }
+    try { await navigator.clipboard.writeText(text); toast('클립보드에 복사했습니다.', 'ok'); }
+    catch (e) { toast('복사하지 못했습니다 — 브라우저 권한을 확인하세요.', 'err'); }
+  });
+  $('bAddOrder').addEventListener('click', async () => {
+    let ref = '', version = '';
+    if (ST && ST.bible && ST.bible.ref_full && ST.bible.slides && ST.bible.slides.length) {
+      ref = ST.bible.ref_full; version = ST.bible.version;
+    } else {
+      const p = biblePickers();
+      const bn = ($('bBook').selectedOptions[0] || {}).textContent || '';
+      const v1 = Math.min(p.verse, p.verse_end), v2 = Math.max(p.verse, p.verse_end);
+      ref = bn + ' ' + p.chapter + ':' + v1 + (v2 > v1 ? '-' + v2 : ''); version = p.version;
+    }
+    LIB.order.push({ id: uid(), time: '', title: '성경봉독', who: '', note: ref, ref: ref, version: version });
+    await saveLib({ order: LIB.order });
+    renderOrder();
+    toast('예배 순서에 성경 구절을 추가했습니다: ' + ref, 'ok');
+  });
+  $('biblePptxBtn').addEventListener('click', () => {
+    const p = biblePickers();
+    const v1 = Math.min(p.verse, p.verse_end), v2 = Math.max(p.verse, p.verse_end);
+    const q = new URLSearchParams({
+      version: p.version, book: p.book, chapter: String(p.chapter), verse: String(v1), verse_end: String(v2),
+      per_slide: p.per_slide, compare_mode: p.compare_mode, compare_version: p.compare_version,
+      show_version: p.show_version ? '1' : '0', ref_style: p.ref_style,
+    });
+    window.location = '/api/bible/pptx?' + q.toString();
+  });
+  // 역본 가져오기 / 이름 변경 / 삭제
+  $('bibleImportBtn').addEventListener('click', () => $('bibleImportFile').click());
+  $('bibleImportFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('file', f);
+    toast('성경 파일을 읽는 중...');
+    try {
+      const r = await fetch('/api/bible/import?preview_only=1', { method: 'POST', body: fd }).then((x) => x.json());
+      if (!r.ok) throw new Error(r.error || '가져오기 실패');
+      bImportToken = r.token;
+      const p = r.preview;
+      $('bImportFileInfo').textContent = f.name + ' · ' + (p.ext || '') + ' · ' + p.books + '권 ' + p.chapters + '장 ' + p.verses.toLocaleString() + '절';
+      $('bImportPreview').innerHTML =
+        '<div><b>' + p.books + '권</b> / <b>' + p.chapters + '장</b> / <b>' + p.verses.toLocaleString() + '절</b></div>' +
+        '<div class="small muted">' + escapeHtml(p.first_book || '') + ' ~ ' + escapeHtml(p.last_book || '') + '</div>' +
+        (p.samples || []).map((s) => '<div class="smp">' + escapeHtml(s) + '</div>').join('');
+      $('bImportName').value = f.name.replace(/\.[^.]+$/, '');
+      $('bibleImportModal').classList.add('open');
+    } catch (err) { toast('가져오기 실패: ' + err.message, 'err'); }
+    e.target.value = '';
+  });
+  $('bImportSave').addEventListener('click', async () => {
+    if (!bImportToken) return;
+    const name = $('bImportName').value.trim();
+    try {
+      const r = await api('/api/bible/import/confirm', { method: 'POST', body: JSON.stringify({ token: bImportToken, name: name }) });
+      if (!r.ok) throw new Error(r.error || '저장 실패');
+      bImportToken = null;
+      $('bibleImportModal').classList.remove('open');
+      toast('역본 "' + r.version.name + '"을(를) 추가했습니다. (' + r.version.books + '권 ' + r.version.chapters + '장 ' + r.version.verses.toLocaleString() + '절)', 'ok');
+      await loadBibleVersions(r.version.id);
+      await loadBibleBooks(r.version.id);
+      await loadBibleChapters(r.version.id, $('bBook').value);
+      await loadBibleVerses(r.version.id, $('bBook').value, 1);
+      updateBibleVersionInfo(); updateBiblePreview(); pushBibleUpdateNow();
+    } catch (err) { toast('저장 실패: ' + err.message, 'err'); }
+  });
+  document.querySelectorAll('[data-bclose]').forEach((el) => el.addEventListener('click', () => {
+    $('bibleImportModal').classList.remove('open'); bImportToken = null;
+  }));
+  $('bVersionRename').addEventListener('click', async () => {
+    const id = $('bVersion').value; const v = BV.versions.find((x) => x.id === id);
+    const name = prompt('역본 이름', v ? v.name : '');
+    if (name === null) return;
+    try {
+      const r = await api('/api/bible/rename', { method: 'POST', body: JSON.stringify({ id: id, name: name.trim() }) });
+      toast('역본 이름을 바꿨습니다: ' + r.version.name, 'ok');
+      await loadBibleVersions(id);
+      await refreshBibleConfig();
+    } catch (err) { toast('이름 변경 실패: ' + err.message, 'err'); }
+  });
+  $('bVersionDelete').addEventListener('click', async () => {
+    const id = $('bVersion').value; const v = BV.versions.find((x) => x.id === id);
+    if (!v) return;
+    if (v.builtin) { toast('기본 역본은 삭제할 수 없습니다.', 'err'); return; }
+    if (!confirm('역본 "' + v.name + '"을(를) 삭제할까요?')) return;
+    try {
+      await api('/api/bible/delete', { method: 'POST', body: JSON.stringify({ id: id }) });
+      toast('역본을 삭제했습니다.');
+      await loadBibleVersions('NKRV');
+      await loadBibleBooks('NKRV');
+      await loadBibleChapters('NKRV', $('bBook').value);
+      await loadBibleVerses('NKRV', $('bBook').value, 1);
+      updateBibleVersionInfo(); updateBiblePreview(); pushBibleUpdateNow();
+    } catch (err) { toast('삭제 실패: ' + err.message, 'err'); }
+  });
+
   // ------------------------------------------------------------ 드래그&드롭
   function bindDrop(elId, kind) {
     const el = $(elId);
@@ -1167,17 +1843,23 @@
     if (ST && ST.screen === 'image') {
       return doAction(dir === 'next' ? 'image.next' : 'image.prev');
     }
+    if (ST && ST.screen === 'bible') {
+      return doAction(dir === 'next' ? 'bible.next' : 'bible.prev');
+    }
     return doAction(dir === 'next' ? 'text.next' : 'text.prev');
   }
   $('mShow').addEventListener('click', showCurrent);
   async function showCurrent() {
     if (curTab === 'text') return showText();
+    if (curTab === 'bible') return bibleShowFromPickers();
     if (curTab === 'lyrics') return showLyric();
     if (curTab === 'order') {
       if (!LIB.order.length) return;
       await saveOrder(true);
       const idx = ST && ST.screen === 'text' && ST.text.kind === 'order'
         ? LIB.order.findIndex((x) => x.id === ST.text.item_id) : 0;
+      const cur = LIB.order[Math.max(0, idx)];
+      if (cur && cur.ref) return doAction('bible.show', { ref: cur.ref, version: cur.version || undefined });
       return doAction('text.show', { kind: 'order', item_id: LIB.order[Math.max(0, idx)].id, chunk: 0 });
     }
     if (curTab === 'ppt') return $('btnDeckShow').click();

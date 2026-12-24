@@ -39,6 +39,7 @@
 <main>
   <nav class="tabs">
     <button class="tab active" data-tab="text"><span class="ti">📝</span>자막</button>
+    <button class="tab" data-tab="bible"><span class="ti">📖</span>성경</button>
     <button class="tab" data-tab="lyrics"><span class="ti">🎵</span>찬양 가사</button>
     <button class="tab" data-tab="order"><span class="ti">📋</span>예배 순서</button>
     <button class="tab" data-tab="ppt"><span class="ti">📊</span>PPT</button>
@@ -82,6 +83,199 @@
           </div>
           <div class="row">
             <span class="small muted">송출 중에는 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 으로 넘길 수 있습니다.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ------------------------------------------------------------ 성경 -->
+    <div class="panel" data-panel="bible">
+      <div class="panelhead">
+        <h2>성경</h2>
+        <div class="hint">역본을 고르고 구절을 찾아 [▶ 송출]합니다. 성경 배경·글꼴·위치를 템플릿으로 저장할 수 있습니다.</div>
+        <div class="grow"></div>
+        <button class="btn small" id="bibleImportBtn">📥 역본 추가</button>
+        <input type="file" id="bibleImportFile" accept=".txt,.csv,.tsv,.xlsx,.json,.xml,.sqlite,.db,.bbl,.mybible" hidden>
+        <button class="btn small" id="biblePptxBtn">⬇ PPTX 내보내기</button>
+      </div>
+      <div class="biblebody">
+        <!-- 왼쪽: 역본·검색·즐겨찾기 -->
+        <div class="card bcol bibleleft">
+          <div class="bsec">
+            <label>역본</label>
+            <div class="row">
+              <select id="bVersion" style="flex:1"></select>
+              <button class="btn small" id="bVersionRename" title="역본 이름 바꾸기">✏️</button>
+              <button class="btn small danger" id="bVersionDelete" title="역본 삭제">🗑</button>
+            </div>
+            <div class="small muted" id="bVersionInfo"></div>
+          </div>
+          <div class="bsec">
+            <label>본문 키워드 검색</label>
+            <div class="row">
+              <input type="text" id="bSearchQ" placeholder="예) 사랑, 하나님이 세상을" style="flex:1">
+              <button class="btn small" id="bSearchBtn">🔍</button>
+            </div>
+            <select id="bSearchScope" style="margin-top:6px"><option value="all">전체 역본</option></select>
+            <div class="blist" id="bSearchResults"></div>
+          </div>
+          <div class="bsec">
+            <div class="row"><b>⭐ 즐겨찾기</b><span class="spacer" style="flex:1"></span><button class="btn small" id="bFavAdd">＋ 현재 구절</button></div>
+            <div class="blist" id="bFavList"></div>
+          </div>
+          <div class="bsec">
+            <div class="row"><b>🕘 최근 송출</b></div>
+            <div class="blist" id="bRecentList"></div>
+          </div>
+        </div>
+        <!-- 가운데: 구절 찾기 -->
+        <div class="card bcol bmiddle">
+          <div class="bsec">
+            <label>빠른 구절 (약칭·범위: 창 1:1, 요3:16, 시 23:1-6, 마태복음 5:3~12)</label>
+            <div class="row">
+              <input type="text" id="bQuick" placeholder="창 1:1" style="flex:1;font-size:15px">
+              <button class="btn primary" id="bQuickGo">이동</button>
+            </div>
+          </div>
+          <div class="bsec">
+            <div class="bgrid3 biblepick">
+              <div><label>책</label><select id="bBook"></select></div>
+              <div><label>장</label><select id="bChapter"></select></div>
+              <div><label>절 ~ 끝절</label>
+                <div class="row" style="gap:4px">
+                  <select id="bVerse" style="flex:1"></select><span class="muted">~</span><select id="bVerseEnd" style="flex:1"></select>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <label>분할</label>
+              <select id="bPerSlide" class="btn small">
+                <option value="1">1절씩</option><option value="2">2절씩</option><option value="3">3절씩</option><option value="auto">자동 (긴 절 나눔)</option>
+              </select>
+              <select id="bRefStyle" class="btn small"><option value="full">전체명 (창세기 1:1)</option><option value="short">약칭 (창 1:1)</option></select>
+              <label class="switch small"><input type="checkbox" id="bShowVersion"> 역본명 표시</label>
+            </div>
+          </div>
+          <div class="bsec">
+            <div class="row">
+              <label>역본 비교</label>
+              <div class="seg" id="bCompareMode">
+                <button type="button" data-m="none" class="on">단일</button>
+                <button type="button" data-m="vertical">상/하</button>
+                <button type="button" data-m="horizontal">좌/우</button>
+              </div>
+              <select id="bCompareVersion"></select>
+            </div>
+            <div class="row" id="bCompareOpts">
+              <label class="small muted">비교 크기 <span id="bCompareScaleV">86%</span></label>
+              <input type="range" id="bCompareScale" min="0.5" max="1" step="0.02" style="width:90px">
+              <label class="small muted">비교 색</label><input type="color" id="bCompareColor">
+              <label class="switch small"><input type="checkbox" id="bCompareLabel" checked> 비교 라벨</label>
+            </div>
+          </div>
+          <div class="bsec bselpreview">
+            <label>선택 구절</label>
+            <div id="bSelPreview" class="small">구절을 고르면 여기에 본문이 보입니다.</div>
+          </div>
+          <div class="row bmidbar">
+            <button class="btn" id="bPrev">◀ 이전</button>
+            <span class="small muted" id="bPosInfo">-</span>
+            <button class="btn" id="bNext">다음 ▶</button>
+            <div style="flex:1"></div>
+            <button class="btn small" id="bCopy">📋 복사</button>
+            <button class="btn small" id="bAddOrder">📋 순서에 추가</button>
+            <button class="btn" id="bClear">🧹 지우기</button>
+            <button class="btn primary big" id="bShow">▶ 송출</button>
+          </div>
+        </div>
+        <!-- 오른쪽: 템플릿·스타일·위치 -->
+        <div class="card bcol bright">
+          <div class="bsec">
+            <label>성경 템플릿</label>
+            <div class="row">
+              <select id="bTemplate" style="flex:1"></select>
+              <button class="btn small primary" id="bTplApply">적용</button>
+              <button class="btn small" id="bTplSave">💾 저장</button>
+              <button class="btn small danger" id="bTplDel">삭제</button>
+            </div>
+            <div class="small muted" id="bTemplateDesc" style="margin-top:4px"></div>
+            <label style="margin-top:6px">배경 사진 연결</label>
+            <div class="row">
+              <select id="bBgImage" style="flex:1"><option value="">(사진 없음)</option></select>
+              <label class="btn small file">📷 사진 올리기<input type="file" id="bBgFile" accept="image/*" hidden></label>
+            </div>
+          </div>
+          <div class="bsec">
+            <div class="row"><b>글꼴 · 크기 · 색</b></div>
+            <div class="bgrid2">
+              <div><label>글꼴</label><select id="bFont"></select></div>
+              <div><label>배경</label>
+                <div class="row"><select id="bBgType" style="flex:1"><option value="solid">단색</option><option value="gradient">그라데이션</option><option value="image">사진</option></select><input type="color" id="bBg" style="width:38px"></div>
+              </div>
+            </div>
+            <div class="bgrid2">
+              <div><label>본문 크기 <span id="bBodySizeV"></span></label><input type="range" id="bBodySize" min="20" max="120" step="1"></div>
+              <div><label>제목 크기 <span id="bTitleSizeV"></span></label><input type="range" id="bTitleSize" min="16" max="90" step="1"></div>
+            </div>
+            <div class="bgrid2">
+              <div><label>본문 색</label><input type="color" id="bColor"></div>
+              <div><label>제목 색</label><input type="color" id="bTitleColor"></div>
+            </div>
+            <div class="row">
+              <label class="switch small"><input type="checkbox" id="bBold"> 본문 굵게</label>
+              <label class="switch small"><input type="checkbox" id="bTitleBold"> 제목 굵게</label>
+              <label class="switch small"><input type="checkbox" id="bOutline"> 테두리</label>
+              <label class="switch small"><input type="checkbox" id="bShadow"> 그림자</label>
+            </div>
+            <div class="bgrid3">
+              <div><label>줄 간격</label><input type="range" id="bLineHeight" min="1" max="2" step="0.05"></div>
+              <div><label>자간</label><input type="range" id="bLetterSpacing" min="-2" max="10" step="0.5"></div>
+              <div><label>테두리 두께</label><input type="range" id="bOutlineWidth" min="0" max="8" step="0.5"></div>
+            </div>
+            <div class="bgrid2">
+              <div><label>가로 정렬</label><select id="bAlign"><option value="left">왼쪽</option><option value="center">가운데</option><option value="right">오른쪽</option></select></div>
+              <div><label>세로 정렬</label><select id="bValign"><option value="top">위</option><option value="middle">가운데</option><option value="bottom">아래</option></select></div>
+            </div>
+          </div>
+          <div class="bsec">
+            <div class="row"><b>위치 조절 (상하좌우)</b><span style="flex:1"></span><span class="small muted" id="bPosV"></span></div>
+            <div class="dpad" id="bPad9">
+              <button type="button" data-pos="tl" title="왼쪽 위">↖</button>
+              <button type="button" data-pos="tc" title="가운데 위">↑</button>
+              <button type="button" data-pos="tr" title="오른쪽 위">↗</button>
+              <button type="button" data-pos="ml" title="왼쪽 가운데">←</button>
+              <button type="button" data-pos="mc" title="가운데">●</button>
+              <button type="button" data-pos="mr" title="오른쪽 가운데">→</button>
+              <button type="button" data-pos="bl" title="왼쪽 아래">↙</button>
+              <button type="button" data-pos="bc" title="가운데 아래">↓</button>
+              <button type="button" data-pos="br" title="오른쪽 아래">↘</button>
+            </div>
+            <div class="bgrid2">
+              <div><label>좌우 위치 X <span id="bXV"></span>%</label><input type="range" id="bX" min="0" max="90" step="0.5"></div>
+              <div><label>위아래 위치 Y <span id="bYV"></span>%</label><input type="range" id="bY" min="0" max="90" step="0.5"></div>
+            </div>
+            <div><label>본문 폭 <span id="bWidthV"></span>%</label><input type="range" id="bWidth" min="20" max="100" step="1"></div>
+            <div class="bgrid2">
+              <div><label>위 여백 <span id="bPadTV"></span></label><input type="range" id="bPadTop" min="0" max="100" step="1"></div>
+              <div><label>아래 여백 <span id="bPadBV"></span></label><input type="range" id="bPadBottom" min="0" max="100" step="1"></div>
+              <div><label>왼쪽 여백 <span id="bPadLV"></span></label><input type="range" id="bPadLeft" min="0" max="120" step="1"></div>
+              <div><label>오른쪽 여백 <span id="bPadRV"></span></label><input type="range" id="bPadRight" min="0" max="120" step="1"></div>
+            </div>
+          </div>
+          <div class="bsec">
+            <div class="row">
+              <label class="switch small"><input type="checkbox" id="bBgBox"> 반투명 배경 박스</label>
+              <label class="switch small"><input type="checkbox" id="bBgBoxBlurChk"> 블러 사용</label>
+            </div>
+            <div class="bgrid2">
+              <div><label>박스 색</label><input type="color" id="bBgBoxColor"></div>
+              <div><label>박스 불투명도 <span id="bBgBoxOpacityV"></span></label><input type="range" id="bBgBoxOpacity" min="0" max="0.95" step="0.05"></div>
+            </div>
+            <div class="bgrid2">
+              <div><label>박스 블러 <span id="bBgBoxBlurV"></span></label><input type="range" id="bBgBoxBlur" min="0" max="30" step="1"></div>
+              <div><label>모서리 둥글기 <span id="bBgBoxRadiusV"></span></label><input type="range" id="bBgBoxRadius" min="0" max="60" step="1"></div>
+            </div>
+            <div><label>배경 어둡게 <span id="bBgDimV"></span></label><input type="range" id="bBgDim" min="0" max="0.9" step="0.05"></div>
           </div>
         </div>
       </div>
@@ -486,6 +680,23 @@
 </div>
 
 <div class="toasts" id="toasts"></div>
+<!-- 성경 역본 가져오기 미리보기 -->
+<div class="modal" id="bibleImportModal">
+  <div class="backdrop" data-bclose></div>
+  <div class="sheet">
+    <button class="close" data-bclose>×</button>
+    <h3>📥 성경 역본 가져오기</h3>
+    <div class="small muted" id="bImportFileInfo"></div>
+    <div class="card" id="bImportPreview" style="margin-top:10px;padding:12px;gap:6px;display:flex;flex-direction:column"></div>
+    <div class="field"><label>역본 이름</label>
+      <input type="text" id="bImportName" placeholder="예) 우리말 성경">
+    </div>
+    <div class="row" style="margin-top:16px;justify-content:flex-end">
+      <button class="btn" data-bclose>취소</button>
+      <button class="btn primary" id="bImportSave">💾 저장하고 사용</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="scoreModal" hidden>
   <div class="scoremodal">
     <div class="smhead">

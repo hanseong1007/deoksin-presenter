@@ -17,7 +17,7 @@
   }
   function label(s) {
     if (s.black) return '⬛ 블랙';
-    const map = { standby: '대기화면', text: '자막', slide: 'PPT', image: '사진', video: '동영상',
+    const map = { standby: '대기화면', text: '자막', bible: '성경', slide: 'PPT', image: '사진', video: '동영상',
                   youtube: '유튜브', blank: '배경만', powerpoint: 'PowerPoint 원본' };
     return map[s.screen] || s.screen;
   }
@@ -34,6 +34,11 @@
     } else if (s.screen === 'slide') {
       now = 'PPT ' + (s.slide.index + 1) + ' / ' + s.slide.total;
       sub = s.slide.name || '';
+    } else if (s.screen === 'bible') {
+      const b = s.bible || {};
+      now = b.title || '성경';
+      const cmp = (b.compare_mode && b.compare_mode !== 'none') ? ' vs ' + (b.compare_name || '') : '';
+      sub = '성경 · ' + (b.version_name || '') + cmp + (b.slide_count > 1 ? ' (' + ((b.index || 0) + 1) + '/' + b.slide_count + ')' : '');
     } else if (s.screen === 'video') { now = '동영상'; sub = s.video.name || ''; }
     else if (s.screen === 'youtube') { now = '유튜브'; sub = s.yt.title || ''; }
     else if (s.screen === 'image') sub = s.image.name || '';
@@ -41,6 +46,9 @@
     else if (s.screen === 'standby') sub = (s.standby && s.standby.sub) || '';
     $('nowText').textContent = now;
     $('nowSub').textContent = sub;
+    const bb = s.bible || {};
+    $('bName').textContent = bb.title ? (bb.title + ' · ' + (bb.version_name || '') + (bb.slide_count > 1 ? ' (' + ((bb.index || 0) + 1) + '/' + bb.slide_count + ')' : '')) : '송출 중인 성경 없음';
+    $('bShow').textContent = (s.screen === 'bible') ? '📖 성경 송출 중' : '📖 성경 송출';
 
     $('aToggle').textContent = s.audio.playing ? '⏸ 일시정지' : '▶ 재생';
     $('aName').textContent = s.audio.name || '재생 중인 음악 없음';
@@ -91,14 +99,20 @@
     if (ST && ST.ppt && ST.ppt.active) act('powerpoint.next');
     else if (ST && ST.screen === 'slide') act('slide.next');
     else if (ST && ST.screen === 'image') act('image.next');
+    else if (ST && ST.screen === 'bible') act('bible.next');
     else act('text.next');
   });
   $('btnPrev').addEventListener('click', () => {
     if (ST && ST.ppt && ST.ppt.active) act('powerpoint.prev');
     else if (ST && ST.screen === 'slide') act('slide.prev');
     else if (ST && ST.screen === 'image') act('image.prev');
+    else if (ST && ST.screen === 'bible') act('bible.prev');
     else act('text.prev');
   });
+  $('bPrev').addEventListener('click', () => act('bible.prev'));
+  $('bNext').addEventListener('click', () => act('bible.next'));
+  $('bShow').addEventListener('click', () => act('bible.resume'));
+  $('bClear').addEventListener('click', () => act('bible.clear'));
   $('btnBlack').addEventListener('click', () => {
     if (ST && ST.ppt && ST.ppt.active) act('powerpoint.black');
     else act('black.toggle');

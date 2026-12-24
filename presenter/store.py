@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 APP_NAME = "DeoksinPresenter"
-VERSION = "1.3.3"
+VERSION = "1.4.0"
 
 _LOCK = threading.RLock()
 _LIB = None
@@ -73,8 +73,10 @@ DEFAULT_STYLE = {
 
 
 def default_library() -> dict:
+    from . import bible as _bible
     now = time.time()
     return {
+        "bible": _bible.default_config(),
         "texts": [
             {"id": "t_welcome", "title": "환영 인사", "body": "주일예배에 오신 여러분을\n환영합니다"},
             {"id": "t_verse", "title": "요한복음 3:16", "body": "하나님이 세상을 이처럼 사랑하사\n독생자를 주셨으니\n이는 저를 믿는 자마다\n멸망치 않고 영생을 얻게 하려 하심이니라"},
@@ -130,6 +132,9 @@ def load_library() -> dict:
         st = dict(base["style"])
         st.update(lib.get("style") or {})
         lib["style"] = st
+        # 성경 설정(템플릿·즐겨찾기·최근 구절)도 기본값과 합친다
+        from . import bible as _bible
+        lib["bible"] = _bible.merge_config(lib.get("bible"))
         _LIB = lib
         return _LIB
 

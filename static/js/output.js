@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const stage = $('stage');
   const layers = {
-    standby: $('standbyLayer'), text: $('textLayer'), slide: $('slideLayer'),
+    standby: $('standbyLayer'), text: $('textLayer'), bible: $('bibleLayer'), slide: $('slideLayer'),
     image: $('imageLayer'), video: $('videoLayer'), youtube: $('ytLayer'),
     powerpoint: $('pptLayer'),
   };
@@ -14,7 +14,8 @@
   const audioEl = $('audioEl');
   let S = null;
   let hls = null;
-  let textKey = '', slideKey = '', imageKey = '', ytKey = '';
+  let textKey = '', slideKey = '', imageKey = '', ytKey = '', bibleKey = '';
+  const loadedFonts = {};
   let ytLoadTimer = null;
   let ytWatchUrl = '';
   let ytFallbackKey = '';
@@ -40,6 +41,7 @@
     setScale();
     fitSlide();
     if (S && (S.screen === 'text' || S.screen === 'blank')) paintText(S);
+    if (S && S.screen === 'bible') paintBible(S, false);
   });
 
   if (PREVIEW) document.body.classList.add('preview');
@@ -154,6 +156,142 @@
     while (guard++ < 80 && fs > base * 0.3 && !fits()) {
       fs *= 0.94;
       box.style.setProperty('--fs', fs);
+    }
+  }
+
+  // ------------------------------------------------------------ 성경
+  function hexToRgba(hex, alpha) {
+    let s = String(hex || '#000000').trim().replace('#', '');
+    if (s.length === 3) s = s.split('').map((c) => c + c).join('');
+    if (s.length !== 6 || /[^0-9a-f]/i.test(s)) s = '000000';
+    const r = parseInt(s.slice(0, 2), 16), g = parseInt(s.slice(2, 4), 16), b = parseInt(s.slice(4, 6), 16);
+    const a = Math.max(0, Math.min(1, alpha == null ? 0.45 : alpha));
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+  function ensureBibleFont(st) {
+    if (!st || !st.font_url || !st.font || loadedFonts[st.font]) return;
+    loadedFonts[st.font] = true;
+    try {
+      const ff = new FontFace(st.font, 'url("' + st.font_url + '")');
+      ff.load().then((f) => document.fonts.add(f)).catch(() => {});
+    } catch (e) {}
+  }
+  function paintBible(s, animate) {
+    const b = (s && s.bible) || {};
+    if (!b.style) return;
+    const st = b.style;
+    const layer = $('bibleLayer');
+    const box = $('bibleBox');
+    const card = $('bibleCard');
+    layer.style.fontFamily = '"' + (st.font || 'Malgun Gothic') + '","맑은 고딕","Noto Sans KR",sans-serif';
+    ensureBibleFont(st);
+    // 배경
+    const bg = $('bibleBg'), dim = $('bibleBgDim');
+    if (st.bg_type === 'image' && st.bg_image) {
+      bg.style.background = (st.bg || '#000') + ' url("' + st.bg_image + '") center/cover no-repeat';
+      dim.style.opacity = String(st.bg_dim == null ? 0.5 : st.bg_dim);
+    } else if (st.bg_type === 'gradient' && st.bg_gradient) {
+      bg.style.background = st.bg_gradient;
+      dim.style.opacity = '0';
+    } else {
+      bg.style.background = st.bg || '#0b1020';
+      dim.style.opacity = '0';
+    }
+    // 라벨·제목·본문
+    const pl = $('biblePrimaryLabel'), cl = $('bibleCompareLabel');
+    pl.textContent = b.primary_label || '';
+    pl.style.display = b.primary_label ? '' : 'none';
+    cl.textContent = b.compare_label || '';
+    cl.style.display = b.compare_label ? '' : 'none';
+    const title = $('bibleTitle');
+    title.textContent = b.title || '';
+    title.style.display = b.title ? '' : 'none';
+    const lines = $('bibleLines');
+    lines.innerHTML = '';
+    (b.lines || ['']).forEach((t) => {
+      const d = document.createElement('div');
+      d.className = 'ln';
+      d.textContent = t;
+      lines.appendChild(d);
+    });
+    const cmode = b.compare_mode || 'none';
+    layer.classList.toggle('cmp-horizontal', cmode === 'horizontal');
+    layer.classList.toggle('cmp-vertical', cmode === 'vertical');
+    const cmp = $('bibleCompareBlock'), cmpLines = $('bibleCompareLines');
+    cmp.style.display = cmode === 'none' ? 'none' : '';
+    cmpLines.innerHTML = '';
+    if (cmode !== 'none') {
+      (b.compare_lines || ['—']).forEach((t) => {
+        const d = document.createElement('div');
+        d.className = 'ln';
+        d.textContent = t;
+        cmpLines.appendChild(d);
+      });
+    }
+    // 스타일 변수
+    const align = st.align || 'center';
+    const x = Number(st.x == null ? 6 : st.x);
+    const y = Number(st.y == null ? 50 : st.y);
+    const w = Math.max(10, Math.min(Number(st.width == null ? 88 : st.width), 100 - x - 0.5));
+    box.style.left = x + '%';
+    box.style.width = w + '%';
+    box.style.top = y + '%';
+    layer.style.textAlign = align;
+    card.style.alignItems = align === 'left' ? 'flex-start' : align === 'right' ? 'flex-end' : 'center';
+    layer.style.setProperty('--bb-color', st.color || '#ffffff');
+    layer.style.setProperty('--bb-title-color', st.title_color || '#ffd166');
+    layer.style.setProperty('--bb-lh', String(st.line_height == null ? 1.35 : st.line_height));
+    layer.style.setProperty('--bb-ls', String(st.letter_spacing == null ? 0 : st.letter_spacing));
+    layer.style.setProperty('--bb-ow', String(st.outline ? (st.outline_width == null ? 2.5 : st.outline_width) : 0));
+    layer.style.setProperty('--bb-ocol', st.outline_color || '#000000');
+    layer.style.setProperty('--bb-weight', st.bold ? '800' : '500');
+    layer.style.setProperty('--bb-title-weight', st.title_bold === false ? '600' : '800');
+    layer.style.setProperty('--bb-cmp-color', st.compare_color || '#cfe0ff');
+    layer.style.setProperty('--bb-cmp-scale', String(st.compare_scale == null ? 0.86 : st.compare_scale));
+    layer.classList.toggle('has-shadow', st.shadow !== false);
+    layer.classList.toggle('no-shadow', st.shadow === false);
+    const px = (v) => 'calc(' + Number(v || 0) + ' * 1px * var(--s))';
+    card.style.padding = px(st.pad_top) + ' ' + px(st.pad_right) + ' ' + px(st.pad_bottom) + ' ' + px(st.pad_left);
+    card.style.borderRadius = px(st.bg_box_radius);
+    card.classList.toggle('card-on', !!st.bg_box);
+    if (st.bg_box) {
+      card.style.background = hexToRgba(st.bg_box_color || '#000000', st.bg_box_opacity == null ? 0.45 : st.bg_box_opacity);
+      const blur = 'blur(calc(' + Number(st.bg_box_blur == null ? 14 : st.bg_box_blur) + ' * 1px * var(--s)))';
+      card.style.backdropFilter = blur;
+      card.style.webkitBackdropFilter = blur;
+    } else {
+      card.style.background = 'transparent';
+      card.style.backdropFilter = 'none';
+      card.style.webkitBackdropFilter = 'none';
+    }
+    // 자동 크기 맞춤 — 영역(y% ~ 97%) 안에 들어오도록 글자 크기를 줄인다
+    const baseSize = Number(st.body_size || 54);
+    const baseTitle = Number(st.title_size || 34);
+    const bottomMargin = 3;
+    const maxH = Math.max(40, window.innerHeight * (1 - y / 100 - bottomMargin / 100));
+    let k = 1;
+    const applyK = () => {
+      layer.style.setProperty('--bb-size', String(baseSize * k));
+      layer.style.setProperty('--bb-title-size', String(baseTitle * Math.max(0.82, k)));
+    };
+    applyK();
+    let guard = 0;
+    while (guard++ < 45 && k > 0.34) {
+      const r = box.getBoundingClientRect();
+      if (r.height <= maxH && r.width <= window.innerWidth * 0.99) break;
+      k *= 0.94;
+      applyK();
+    }
+    const hPct = (box.getBoundingClientRect().height / Math.max(1, window.innerHeight)) * 100;
+    const regionBottom = 100 - bottomMargin;
+    let topPct = y;
+    if (st.valign === 'middle') topPct = y + Math.max(0, (regionBottom - y - hPct) / 2);
+    else if (st.valign === 'bottom') topPct = Math.max(y, regionBottom - hPct);
+    box.style.top = topPct + '%';
+    if (animate !== false) {
+      layer.classList.remove('animate');
+      void layer.offsetWidth;
+      layer.classList.add('animate');
     }
   }
 
@@ -536,6 +674,10 @@
         slideKey = key;
         if (state.slide && state.slide.slide) fitSlide();
       }
+    } else if (screen === 'bible') {
+      only('bible');
+      const key = JSON.stringify(state.bible || {});
+      if (key !== bibleKey) { bibleKey = key; paintBible(state); }
     } else if (screen === 'image') {
       only('image');
       const url = (state.image && state.image.url) || '';

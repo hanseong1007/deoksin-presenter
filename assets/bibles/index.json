@@ -1,0 +1,22 @@
+{
+ "versions": [
+  {
+   "id": "NKRV",
+   "name": "개역개정",
+   "builtin": true,
+   "books": 66,
+   "chapters": 1189,
+   "verses": 31101,
+   "bytes": 1254768
+  },
+  {
+   "id": "NKT",
+   "name": "새한글성경",
+   "builtin": true,
+   "books": 66,
+   "chapters": 1189,
+   "verses": 31103,
+   "bytes": 1508245
+  }
+ ]
+}

@@ -146,7 +146,7 @@ def env(server, browser, tmp_path, monkeypatch):
 # ------------------------------------------------------------------ 단위 검사
 
 def test_version_and_windowed_spec():
-    assert store.VERSION == "1.3.3"
+    assert store.VERSION == "1.4.0"
     spec = (ROOT / "deoksin-presenter.spec").read_text(encoding="utf-8")
     assert "console=False" in spec           # 콘솔(cmd) 창 없이 실행
     assert "console=True" not in spec
@@ -228,14 +228,34 @@ def test_h264_video_renders_on_output(env):
 
 
 def test_hevc_upload_converts_to_h264_and_plays(env, hevc_file):
+    """v1.4.0: H.265 업로드는 즉시 응답하고 백그라운드에서 H.264로 바꾼 뒤 재생한다."""
     base, out = env["base"], env["out"]
+    t0 = time.time()
     res = _upload(base, "video", hevc_file, "카톡영상.mp4")
-    assert res["ok"] and res["converted"] == 1
+    elapsed = time.time() - t0
+    assert elapsed < 1.0, f"업로드 응답이 {elapsed:.2f}초로 느립니다(백그라운드 변환이어야 함)"
+    assert res["ok"] and res["converting"] == 1 and res["converted"] == 0
     item = res["items"][0]
-    assert item["converted"] is True and item["codec"] == "avc1"
-    assert item["file"].endswith("_h264.mp4")
-    assert item["url"].endswith("_h264.mp4")
-    _do(base, "video.load", url=item["url"], name=item["name"], autoplay=True)
+    assert item["converting"] is True and item["needs_convert"] is True
+    assert item["url"].endswith(".mp4") and not item["url"].endswith("_h264.mp4")
+    # 상태 허브에 변환 작업이 보인다(진행률 배지)
+    st0 = _state(base)
+    assert any(j.get("status") == "converting" for j in (st0.get("video_jobs") or {}).values())
+    # 백그라운드 변환이 끝나면 라이브러리 항목이 _h264.mp4 로 바뀐다
+    done = {}
+    t1 = time.time()
+    while time.time() - t1 < 90:
+        lib = requests.get(base + "/api/library", timeout=5).json()
+        it = next((x for x in lib["video"] if x["id"] == item["id"]), None)
+        if it and it.get("converted") and str(it.get("url", "")).endswith("_h264.mp4"):
+            done = it
+            break
+        time.sleep(0.2)
+    assert done, "백그라운드 H.264 변환이 끝나지 않았습니다"
+    assert done["file"].endswith("_h264.mp4") and done["codec"] == "avc1"
+    assert _state(base).get("video_jobs") in ({}, None) or all(
+        j.get("status") != "converting" for j in _state(base).get("video_jobs", {}).values())
+    _do(base, "video.load", url=done["url"], name=done["name"], autoplay=True)
     out.wait_for_function(
         "() => { const v=document.getElementById('videoEl'); return v && !v.paused && v.videoWidth > 0 && v.currentTime > 0.1; }",
         timeout=15000)

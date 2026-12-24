@@ -2,13 +2,14 @@
 """PyInstaller 빌드 설정 — Windows 단일 실행 파일(덕신예배송출기.exe)."""
 from PyInstaller.utils.hooks import collect_all
 
-datas = [("templates", "templates"), ("static", "static"), ("samples", "samples")]
+datas = [("templates", "templates"), ("static", "static"), ("samples", "samples"),
+         ("assets/bibles", "assets/bibles")]
 binaries = []
 hiddenimports = []
 
 for pkg in ("pptx", "yt_dlp", "qrcode", "PIL", "flask", "jinja2", "werkzeug",
             "requests", "urllib3", "certifi", "charset_normalizer", "idna",
-            "imageio_ffmpeg"):
+            "imageio_ffmpeg", "openpyxl"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -18,7 +19,8 @@ for pkg in ("pptx", "yt_dlp", "qrcode", "PIL", "flask", "jinja2", "werkzeug",
         pass
 
 hiddenimports += ["presenter", "presenter.store", "presenter.pptx_model",
-                  "presenter.youtube", "presenter.powerpoint", "presenter.video"]
+                  "presenter.youtube", "presenter.powerpoint", "presenter.video",
+                  "presenter.bible"]
 
 for pkg in ("win32com", "win32com.client", "pythoncom", "pywintypes", "win32api"):
     try:

@@ -189,3 +189,27 @@ body:not(.fs) #hintBadge{display:none !important}
   background:#05080f;color:#cbd8ef;font-size:calc(28px * var(--s));text-align:center;line-height:1.6;
 }
 #shutdownOverlay.on{display:flex}
+
+/* ---------------- 성경 화면 */
+#bibleLayer{background:#0b1020;overflow:hidden}
+#bibleBg{position:absolute;inset:0;background-size:cover;background-position:center}
+#bibleBgDim{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
+#bibleBox{position:absolute;box-sizing:border-box;display:flex;height:auto}
+#bibleCard{width:100%;box-sizing:border-box;display:flex;flex-direction:column}
+#bibleContent{display:flex;flex-direction:column;gap:calc(12px * var(--s));width:100%}
+#bibleLayer.cmp-horizontal #bibleContent{flex-direction:row;gap:calc(30px * var(--s));align-items:stretch}
+#bibleLayer.cmp-horizontal .bb-block{flex:1;min-width:0}
+.bb-block{display:flex;flex-direction:column;gap:calc(6px * var(--s));min-width:0}
+.bb-ver{font-size:calc(var(--bb-title-size,34) * 1.24px * var(--s));color:var(--bb-title-color,#ffd166);font-weight:800;opacity:.92;letter-spacing:.02em;line-height:1.1}
+.bb-title{font-size:calc(var(--bb-title-size,34) * 2px * var(--s));color:var(--bb-title-color,#ffd166);font-weight:var(--bb-title-weight,800);line-height:1.25;margin-bottom:calc(4px * var(--s));white-space:pre-wrap}
+.bb-lines{display:flex;flex-direction:column;gap:calc(8px * var(--s))}
+.bb-lines .ln{font-size:calc(var(--bb-size,54) * 2px * var(--s));font-weight:var(--bb-weight,600);color:var(--bb-color,#fff);line-height:var(--bb-lh,1.35);letter-spacing:calc(var(--bb-ls,0) * 1px * var(--s) * 2);white-space:pre-wrap;word-break:keep-all;-webkit-text-stroke:calc(var(--bb-ow,0) * 1px * var(--s)) var(--bb-ocol,#000);paint-order:stroke fill}
+#bibleLayer.no-shadow .bb-title,#bibleLayer.no-shadow .bb-lines .ln{text-shadow:none}
+#bibleLayer.has-shadow .bb-title{text-shadow:0 calc(3px * var(--s)) calc(12px * var(--s)) rgba(0,0,0,.55)}
+#bibleLayer.has-shadow .bb-lines .ln{text-shadow:0 calc(4px * var(--s)) calc(16px * var(--s)) rgba(0,0,0,.55)}
+.bb-compare .bb-lines .ln{font-size:calc(var(--bb-size,54) * var(--bb-cmp-scale,.86) * 2px * var(--s));color:var(--bb-cmp-color,#cfe0ff)}
+.bb-compare .bb-ver{font-size:calc(var(--bb-title-size,34) * var(--bb-cmp-scale,.86) * 1.24px * var(--s));color:var(--bb-cmp-color,#cfe0ff)}
+#bibleLayer.cmp-vertical .bb-compare{padding-top:calc(14px * var(--s));border-top:1px solid rgba(255,255,255,.2)}
+#bibleLayer.cmp-horizontal .bb-compare{padding-left:calc(26px * var(--s));border-left:1px solid rgba(255,255,255,.2)}
+#bibleLayer.animate #bibleContent{animation:bbFade .32s ease}
+@keyframes bbFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}

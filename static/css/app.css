@@ -484,3 +484,51 @@ body.tab-ppt .canvasbox{background:#05070d}
   #scoreModal .smbody{grid-template-columns:1fr}
   #scoreModal .scoremodal{width:96vw;max-height:94vh}
 }
+
+/* ---------------------------------------------------------------- 성경 탭 */
+.biblebody{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr) 360px;gap:12px}
+.bcol{min-width:0;min-height:0;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:10px}
+.bsec{display:flex;flex-direction:column;gap:5px;border-bottom:1px solid rgba(255,255,255,.06);padding-bottom:10px}
+.bsec:last-child{border-bottom:0;padding-bottom:0}
+.bsec>label,.bsec .bgrid2 label,.bsec .bgrid3 label{font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.2px;display:block;margin-bottom:3px}
+.bcol input[type=text],.bcol select,.bcol input[type=number]{
+  background:rgba(0,0,0,.32);border:1px solid var(--line);border-radius:9px;padding:7px 9px;outline:none;color:var(--text);font-size:12px;min-width:0;
+}
+.bcol input[type=text]:focus,.bcol select:focus{border-color:rgba(255,194,71,.55);background:rgba(0,0,0,.45)}
+.bcol input[type=color]{width:100%;height:30px;border:1px solid var(--line);border-radius:8px;background:transparent;padding:1px}
+.bcol input[type=range]{width:100%;accent-color:var(--gold);height:20px;margin:0}
+.bcol .btn.small{padding:6px 9px;font-size:11px;border-radius:8px}
+.bcol .row{gap:6px}
+.bgrid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.bgrid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.blist{display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:190px;overflow-y:auto}
+.blist .bli{padding:7px 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);cursor:pointer;font-size:12px;line-height:1.35}
+.blist .bli:hover{border-color:rgba(255,194,71,.4);background:rgba(255,194,71,.07)}
+.blist .bli b{color:var(--gold);font-size:11px;display:block}
+.blist .bli span{color:var(--muted);font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.blist .bli .x{float:right;color:#ff9a9a;background:transparent;border:0;font-size:12px;cursor:pointer;margin-left:6px}
+.blist .empty{color:var(--muted2);font-size:11px;padding:6px 2px}
+.bselpreview{flex:1;min-height:80px}
+#bSelPreview{background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--text);line-height:1.5;max-height:150px;overflow-y:auto;white-space:pre-wrap}
+#bSelPreview .ref{color:var(--gold);font-weight:800;font-size:12px;margin-bottom:4px;display:block}
+#bSelPreview .cmp{color:#9fb6dd;font-size:11px;margin-top:6px;border-top:1px dashed rgba(255,255,255,.12);padding-top:6px;white-space:pre-wrap}
+.bmidbar{margin-top:auto;padding-top:8px;border-top:1px solid var(--line);gap:6px}
+.seg{display:inline-flex;border:1px solid var(--line2);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--text);padding:6px 11px;font-weight:700;font-size:12px;cursor:pointer}
+.seg button.on{background:var(--gold);color:#2b1c00}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;max-width:150px;margin:4px 0 8px}
+.dpad button{aspect-ratio:2.2/1;border:1px solid var(--line2);border-radius:8px;background:rgba(255,255,255,.05);color:var(--text);font-size:14px;font-weight:800;cursor:pointer}
+.dpad button:hover{background:rgba(255,194,71,.16);border-color:rgba(255,194,71,.5);color:var(--gold)}
+#bibleImportModal{z-index:95}
+#bibleImportPreview b{color:var(--gold)}
+#bibleImportPreview .smp{font-size:11px;color:var(--muted);border-top:1px dashed rgba(255,255,255,.12);padding-top:4px}
+@media (max-width:1500px){
+  .biblebody{grid-template-columns:260px minmax(0,1fr) 320px}
+}
+@media (max-width:1280px){
+  .biblebody{grid-template-columns:1fr}
+  .bcol{overflow:visible;max-height:none}
+}
+.biblepick{grid-template-columns:1.05fr .72fr 1.55fr}
+.biblepick select{padding-left:7px;padding-right:4px}
+#bVerse,#bVerseEnd{font-weight:800;text-align:center;padding:7px 2px !important}

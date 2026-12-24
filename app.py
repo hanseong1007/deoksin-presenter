@@ -89,6 +89,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
+from presenter import bible as bible_mod  # noqa: E402
 from presenter import powerpoint, pptx_model, score_pptx, store, youtube  # noqa: E402
 from presenter import video as video_tools  # noqa: E402
 
@@ -138,8 +139,10 @@ def initial_state(port: int) -> dict:
         "slide": {"deck_id": "", "name": "", "index": 0, "total": 0, "slide": {}},
         "image": {"url": "", "name": ""},
         "video": _video_state(),
+        "video_jobs": {},            # 업로드 후 백그라운드 변환 진행률 {원본url: {pct,status,item_id}}
         "audio": _audio_state(),
         "yt": _yt_state(),
+        "bible": bible_mod.empty_state(),
         "standby": dict(lib["standby"]),
         "ppt": {"active": False, "file": "", "monitor": 1, "error": "", "version": ""},
         "clients": {},
@@ -251,6 +254,9 @@ def _do_shutdown(reason: str = ""):
 # --------------------------------------------------------------- 동영상 변환
 _VIDEO_CONVERTING: set[str] = set()
 _VIDEO_CONVERT_LOCK = threading.Lock()
+# 업로드 직후(또는 재생 직후) 백그라운드 변환 진행률. key = 원본 영상의 /media/video URL
+VIDEO_JOBS: dict[str, dict] = {}
+_VIDEO_JOBS_LOCK = threading.Lock()
 
 
 def _video_src_from_url(url: str) -> Path | None:
@@ -265,12 +271,12 @@ def _video_url_for(path: Path) -> str:
     return f"/media/video/{path.name}"
 
 
-def _update_library_video_url(old_url: str, updates: dict) -> None:
+def _update_library_video_url(old_url: str, updates: dict, item_id: str = "") -> None:
     try:
         lib = store.load_library()
         changed = False
         for it in lib.get("video", []):
-            if it.get("url") == old_url:
+            if it.get("url") == old_url or (item_id and it.get("id") == item_id):
                 it.update(updates)
                 changed = True
         if changed:
@@ -279,22 +285,63 @@ def _update_library_video_url(old_url: str, updates: dict) -> None:
         pass
 
 
-def _start_video_convert(src: Path, name: str, orig_url: str) -> bool:
-    """백그라운드로 H.264 변환을 시작한다. 이미 진행 중이면 False."""
+def _set_job_state(orig_url: str, job: dict | None) -> None:
+    """상태 허브의 video_jobs 를 갱신한다(컨트롤러 배지·라이브러리 목록용)."""
+    def fn(st):
+        jobs = st.setdefault("video_jobs", {})
+        if job is None:
+            jobs.pop(orig_url, None)
+        else:
+            jobs[orig_url] = dict(job)
+    try:
+        HUB.mutate(fn)
+    except Exception:
+        pass
+
+
+def _start_video_convert(src: Path, name: str, orig_url: str, item_id: str = "") -> bool:
+    """백그라운드로 H.264 변환을 시작한다. 이미 진행 중이면 False.
+
+    업로드 직후(api_upload)와 재생 시(video.load / video.codec_check / video.convert)
+    모두 이 함수를 쓴다. 진행률은 상태의 video_jobs[orig_url] 와 라이브러리 항목에 기록된다.
+    """
     key = str(src)
     with _VIDEO_CONVERT_LOCK:
         if key in _VIDEO_CONVERTING:
             return False
         _VIDEO_CONVERTING.add(key)
     info = video_tools.probe(src)
+    with _VIDEO_JOBS_LOCK:
+        VIDEO_JOBS[orig_url] = {"pct": 0, "status": "converting", "error": "",
+                                "item_id": item_id, "name": name, "file": src.name}
+    _set_job_state(orig_url, {"pct": 0, "status": "converting", "error": "", "item_id": item_id})
 
     def progress(pct: float):
+        ipct = int(round(max(0.0, min(1.0, pct)) * 100))
+        with _VIDEO_JOBS_LOCK:
+            if orig_url in VIDEO_JOBS:
+                VIDEO_JOBS[orig_url]["pct"] = ipct
+
         def fn(st):
+            jobs = st.setdefault("video_jobs", {})
+            j = jobs.get(orig_url)
+            if j is not None:
+                j["pct"] = ipct
             v = st["video"]
             if v.get("url") == orig_url and v.get("converting"):
-                v["convert_pct"] = int(round(max(0.0, min(1.0, pct)) * 100))
+                v["convert_pct"] = ipct
         try:
             HUB.mutate(fn)
+        except Exception:
+            pass
+        # 라이브러리 항목에도 진행률을 남긴다(목록을 다시 불러와도 배지가 이어지도록)
+        try:
+            lib = store.load_library()
+            for it in lib.get("video", []):
+                if (item_id and it.get("id") == item_id) or it.get("url") == orig_url:
+                    it["convert_pct"] = ipct
+                    it["converting"] = True
+            store.save_library(lib)
         except Exception:
             pass
 
@@ -305,13 +352,18 @@ def _start_video_convert(src: Path, name: str, orig_url: str) -> bool:
         try:
             if ok:
                 new_url = _video_url_for(dst)
-                _update_library_video_url(orig_url, {"url": new_url, "converted": True,
-                                                     "codec": "h264", "needs_convert": False,
-                                                     "warning": ""})
+                _update_library_video_url(orig_url, {
+                    "url": new_url, "file": dst.name, "orig_file": src.name,
+                    "converted": True, "codec": "avc1", "needs_convert": False,
+                    "converting": False, "convert_pct": 100, "warning": "",
+                }, item_id=item_id)
+                with _VIDEO_JOBS_LOCK:
+                    VIDEO_JOBS.pop(orig_url, None)
+                _set_job_state(orig_url, None)
 
                 def fn(st):
                     v = st["video"]
-                    if v.get("url") == orig_url:
+                    if v.get("url") == orig_url and v.get("converting"):
                         v.update({"url": new_url, "name": v.get("name") or name,
                                   "playing": True, "converting": False, "convert_pct": 100,
                                   "error": "", "codec": "avc1", "seek": 0.0,
@@ -321,6 +373,14 @@ def _start_video_convert(src: Path, name: str, orig_url: str) -> bool:
                         st["black"] = False
                 HUB.mutate(fn)
             else:
+                _update_library_video_url(orig_url, {
+                    "converting": False, "convert_pct": 0, "needs_convert": True,
+                    "warning": f"영상을 H.264로 바꾸지 못했습니다: {err}",
+                }, item_id=item_id)
+                with _VIDEO_JOBS_LOCK:
+                    VIDEO_JOBS.pop(orig_url, None)
+                _set_job_state(orig_url, None)
+
                 def fn(st):
                     v = st["video"]
                     if v.get("url") == orig_url:
@@ -328,6 +388,9 @@ def _start_video_convert(src: Path, name: str, orig_url: str) -> bool:
                                   "error": f"영상을 H.264로 바꾸지 못했습니다: {err}"})
                 HUB.mutate(fn)
         finally:
+            with _VIDEO_JOBS_LOCK:
+                VIDEO_JOBS.pop(orig_url, None)
+            _set_job_state(orig_url, None)
             with _VIDEO_CONVERT_LOCK:
                 _VIDEO_CONVERTING.discard(key)
 
@@ -397,6 +460,13 @@ def _item_list(kind: str):
     if kind == "order":
         return lib.get("order", [])
     return lib.get("texts", [])
+
+
+def _bible_cfg(lib: dict) -> dict:
+    """라이브러리의 성경 설정을 기본값과 합쳐 돌려준다(없으면 만들어 넣는다)."""
+    cfg = bible_mod.merge_config(lib.get("bible"))
+    lib["bible"] = cfg
+    return cfg
 
 
 def _text_payload(kind: str, item: dict, chunk: int) -> dict:
@@ -709,17 +779,25 @@ def apply_action(action: str, d: dict) -> dict:
         converting = False
         error = ""
         codec = (info.get("video") or "") if info else ""
+        vid_item = next((it for it in lib.get("video", []) if it.get("url") == url), {})
+        item_id = vid_item.get("id", "")
         if info and info.get("needs_convert"):
             conv = video_tools.cached_converted(src)
             if conv is not None:            # 이미 만들어 둔 H.264 변환본
                 url = _video_url_for(conv)
                 codec = "avc1"
+                _update_library_video_url(d["url"], {
+                    "url": url, "file": conv.name, "orig_file": src.name, "converted": True,
+                    "codec": "avc1", "needs_convert": False, "converting": False,
+                    "convert_pct": 100, "warning": ""}, item_id=item_id)
             elif video_tools.find_ffmpeg():  # 변환하며 재생 (같은 파일이 이미 변환 중이어도 그대로 기다린다)
-                _start_video_convert(src, name, url)
+                _start_video_convert(src, name, url, item_id=item_id)
                 converting = True
             else:
                 error = (f"이 영상은 {video_tools.codec_label(codec)} 코덱이라 이 PC 브라우저에서 "
                          "화면이 나오지 않습니다. FFmpeg(변환 도구)가 없어 H.264로 바꿀 수 없습니다.")
+        elif src and not (info and info.get("needs_convert")) and not info.get("known"):
+            pass
         v.update({"url": url, "name": name,
                   "playing": False if (converting or error) else bool(d.get("autoplay", True)),
                   "seek": 0.0, "seek_id": v["seek_id"] + 1,
@@ -738,16 +816,19 @@ def apply_action(action: str, d: dict) -> dict:
             return extra
         info = video_tools.probe(src)
         conv = video_tools.cached_converted(src)
+        vid_item = next((it for it in lib.get("video", []) if it.get("url") == url), {})
+        item_id = vid_item.get("id", "")
         if info.get("needs_convert") and conv is not None:
             new_url = _video_url_for(conv)
-            _update_library_video_url(url, {"url": new_url, "converted": True,
-                                            "codec": "h264", "needs_convert": False, "warning": ""})
+            _update_library_video_url(url, {"url": new_url, "file": conv.name, "converted": True,
+                                            "codec": "avc1", "needs_convert": False, "warning": ""},
+                                      item_id=item_id)
             v.update({"url": new_url, "playing": True, "seek": 0.0,
                       "seek_id": int(v.get("seek_id") or 0) + 1, "error": "", "codec": "avc1"})
             extra["video"] = {"converted": True}
         elif info.get("needs_convert") or not info.get("known"):
             if video_tools.find_ffmpeg():
-                if _start_video_convert(src, v.get("name", ""), url):
+                if _start_video_convert(src, v.get("name", ""), url, item_id=item_id):
                     v.update({"converting": True, "convert_pct": 0, "playing": False,
                               "error": "", "codec": info.get("video", "")})
                     extra["video"] = {"converting": True}
@@ -764,9 +845,10 @@ def apply_action(action: str, d: dict) -> dict:
         v = HUB.state["video"]
         url = v.get("url", "")
         src = _video_src_from_url(url)
+        vid_item = next((it for it in lib.get("video", []) if it.get("url") == url), {})
         if src and not v.get("converting"):
             if video_tools.find_ffmpeg():
-                if _start_video_convert(src, v.get("name", ""), url):
+                if _start_video_convert(src, v.get("name", ""), url, item_id=vid_item.get("id", "")):
                     v.update({"converting": True, "convert_pct": 0, "playing": False, "error": ""})
                     extra["video"] = {"converting": True}
             else:
@@ -926,6 +1008,119 @@ def apply_action(action: str, d: dict) -> dict:
         if HUB.state["screen"] == "youtube":
             set_screen("blank")
 
+    elif action == "bible.show":
+        bc = _bible_cfg(lib)
+        payload = bible_mod.build_payload(
+            bc,
+            version=d.get("version"),
+            ref=d.get("ref") or d.get("reference"),
+            book=d.get("book"), chapter=d.get("chapter"),
+            verse=d.get("verse") or d.get("v1") or d.get("verse_start"),
+            verse_end=d.get("verse_end") or d.get("v2") or d.get("verse_end_num"),
+            chapter_end=d.get("chapter_end"),
+            compare_version=d.get("compare_version"),
+            compare_mode=d.get("compare_mode") if d.get("compare_mode") is not None else d.get("compare"),
+            per_slide=d.get("per_slide"),
+            show_version=d.get("show_version") if d.get("show_version") is not None else None,
+            ref_style=d.get("ref_style"),
+            style=d.get("style"),
+            index=d.get("index"),
+        )
+        HUB.state["bible"] = payload
+        bible_mod.add_recent(bc, payload)
+        set_screen("bible")
+        HUB.state["black"] = False
+        extra["bible"] = {"ok": True, "title": payload["title"], "ref": payload["ref_full"],
+                          "slide_count": payload["slide_count"], "index": payload["index"],
+                          "version": payload["version"], "version_name": payload["version_name"],
+                          "compare_mode": payload["compare_mode"]}
+    elif action in ("bible.next", "bible.prev"):
+        bp = HUB.state.get("bible") or {}
+        if bp.get("slides"):
+            bible_mod.move_slide(bp, 1 if action == "bible.next" else -1)
+            HUB.state["bible"] = bp
+            set_screen("bible")
+            HUB.state["black"] = False
+            extra["bible"] = {"ok": True, "title": bp["title"], "index": bp["index"],
+                              "slide_count": bp["slide_count"], "ref": bp["ref_full"]}
+    elif action == "bible.clear":
+        if HUB.state["screen"] == "bible":
+            set_screen("blank")
+        HUB.state["black"] = False
+    elif action == "bible.resume":
+        bp = HUB.state.get("bible") or {}
+        if bp.get("slides"):
+            set_screen("bible")
+            HUB.state["black"] = False
+            extra["bible"] = {"ok": True, "title": bp.get("title", "")}
+    elif action == "bible.update":
+        bc = _bible_cfg(lib)
+        touched = False
+        if isinstance(d.get("settings"), dict):
+            for k, v in d["settings"].items():
+                if k in bible_mod.DEFAULT_SETTINGS:
+                    bc["settings"][k] = v
+                    touched = True
+        if isinstance(d.get("style"), dict):
+            for k, v in d["style"].items():
+                if k in bible_mod.DEFAULT_STYLE:
+                    bc["style"][k] = v
+                    touched = True
+        if d.get("template_id"):
+            try:
+                bible_mod.apply_template(bc, d["template_id"])
+                touched = False  # apply_template 가 이미 저장
+            except ValueError:
+                pass
+        if touched:
+            store.save_library(lib)
+        old = HUB.state.get("bible") or {}
+        if old.get("slides"):
+            newp = bible_mod.rebuild_payload(bc, old, style=d.get("style") if isinstance(d.get("style"), dict) else None)
+            HUB.state["bible"] = newp
+            extra["bible"] = {"ok": True, "title": newp["title"], "slide_count": newp["slide_count"],
+                              "index": newp["index"], "compare_mode": newp["compare_mode"]}
+        else:
+            extra["bible"] = {"ok": True, "settings": dict(bc["settings"]), "style": dict(bc["style"])}
+    elif action == "bible.template.save":
+        bc = _bible_cfg(lib)
+        tpl = bible_mod.save_template(bc, d.get("name") or "",
+                                      d.get("style") if isinstance(d.get("style"), dict) else None,
+                                      d.get("id"))
+        extra["template"] = tpl
+    elif action == "bible.template.apply":
+        bc = _bible_cfg(lib)
+        tpl = bible_mod.apply_template(bc, d.get("id") or "")
+        old = HUB.state.get("bible") or {}
+        if old.get("slides"):
+            newp = bible_mod.rebuild_payload(bc, old, index=old.get("index"))
+            HUB.state["bible"] = newp
+            extra["bible"] = {"ok": True, "title": newp["title"], "slide_count": newp["slide_count"],
+                              "index": newp["index"], "compare_mode": newp["compare_mode"]}
+        extra["template"] = {"id": tpl["id"], "name": tpl["name"]}
+    elif action == "bible.template.delete":
+        bc = _bible_cfg(lib)
+        ok = bible_mod.delete_template(bc, d.get("id") or "")
+        extra["deleted"] = bool(ok)
+    elif action == "bible.favorite.add":
+        bc = _bible_cfg(lib)
+        bp = HUB.state.get("bible") or {}
+        if (d.get("ref") or d.get("book")) and not d.get("from_state"):
+            bp = bible_mod.build_payload(bc, ref=d.get("ref"), book=d.get("book"),
+                                         chapter=d.get("chapter"), verse=d.get("verse"),
+                                         verse_end=d.get("verse_end"), chapter_end=d.get("chapter_end"),
+                                         version=d.get("version"), index=0, save_settings=False)
+        if not bp.get("ref_full"):
+            raise ValueError("즐겨찾기에 넣을 구절이 없습니다.")
+        extra["favorite"] = bible_mod.add_favorite(bc, bp)
+    elif action == "bible.favorite.remove":
+        bc = _bible_cfg(lib)
+        extra["deleted"] = bible_mod.remove_favorite(bc, d.get("id") or "")
+    elif action == "bible.recent.clear":
+        bc = _bible_cfg(lib)
+        bc["recent"] = []
+        store.save_library(lib)
+
     elif action == "style.update":
         style = HUB.state["style"]
         for k, v in (d.get("style") or {}).items():
@@ -1034,7 +1229,9 @@ def api_events():
             pass
         finally:
             hub.bump(role, -1)
-            if role == "controller" and hub.clients.get("controller", 0) == 0:
+            # 지금 살아 있는 허브의 컨트롤러가 모두 끊겼을 때만 종료를 예약한다.
+            # (테스트/재시작으로 이전 허브의 연결이 늦게 정리될 때 새 실행을 끄지 않도록)
+            if role == "controller" and hub is HUB and hub.clients.get("controller", 0) == 0:
                 _schedule_shutdown("controller_disconnected")
 
     return Response(stream_with_context(gen()), mimetype="text/event-stream",
@@ -1101,12 +1298,243 @@ def api_library_save():
             lib[key] = data[key]
     if "yt_recent" in data and isinstance(data["yt_recent"], list):
         lib["yt_recent"] = data["yt_recent"]
+    if "bible" in data and isinstance(data["bible"], dict):
+        cur = _bible_cfg(lib)
+        if isinstance(data["bible"].get("settings"), dict):
+            cur["settings"].update({k: v for k, v in data["bible"]["settings"].items()
+                                     if k in bible_mod.DEFAULT_SETTINGS})
+        if isinstance(data["bible"].get("style"), dict):
+            cur["style"].update({k: v for k, v in data["bible"]["style"].items()
+                                  if k in bible_mod.DEFAULT_STYLE})
+        if isinstance(data["bible"].get("templates"), list):
+            cur["templates"] = data["bible"]["templates"]
+        if isinstance(data["bible"].get("favorites"), list):
+            cur["favorites"] = data["bible"]["favorites"]
+        if isinstance(data["bible"].get("recent"), list):
+            cur["recent"] = data["bible"]["recent"]
     store.save_library(lib)
     if "style" in data:
         HUB.mutate(lambda st: st["style"].update(data["style"]))
     if "standby" in data:
         HUB.mutate(lambda st: st["standby"].update(data["standby"]))
     return jsonify({"ok": True, "library": lib})
+
+
+# --------------------------------------------------------------- 성경
+
+_SYSTEM_FONTS = [
+    "Malgun Gothic", "맑은 고딕", "바탕", "돋움", "굴림", "궁서",
+    "함초롬바탕", "함초롬돋움", "HY헤드라인M", "HY궁서",
+    "NanumGothic", "NanumMyeongjo", "Noto Sans KR", "Noto Serif KR",
+    "Black Han Sans", "Gowun Batang", "Arial", "Georgia", "Times New Roman",
+]
+
+
+def _bible_json_error(exc, code: int = 400):
+    return jsonify({"ok": False, "error": str(exc)}), code
+
+
+@APP.get("/api/bible/versions")
+def api_bible_versions():
+    try:
+        vs = bible_mod.list_versions()
+    except Exception as exc:
+        return _bible_json_error(exc, 500)
+    return jsonify({"ok": True, "versions": vs, "default_version": "NKRV"})
+
+
+@APP.get("/api/bible/templates")
+def api_bible_templates():
+    bc = _bible_cfg(store.load_library())
+    return jsonify({"ok": True, "templates": bible_mod.all_templates(bc),
+                    "settings": dict(bc["settings"]), "style": dict(bc["style"]),
+                    "favorites": list(bc.get("favorites") or []),
+                    "recent": list(bc.get("recent") or [])})
+
+
+@APP.get("/api/bible/fonts")
+def api_bible_fonts():
+    uploaded = []
+    try:
+        for p in sorted(store.media_dir("fonts").iterdir()):
+            if p.is_file() and p.suffix.lower() in (".ttf", ".otf", ".woff", ".woff2"):
+                uploaded.append({"name": p.stem, "file": p.name,
+                                 "url": store.media_url("fonts", p.name)})
+    except Exception:
+        pass
+    return jsonify({"ok": True, "system": _SYSTEM_FONTS, "uploaded": uploaded})
+
+
+@APP.get("/api/bible/books")
+def api_bible_books():
+    version = request.args.get("version") or "NKRV"
+    try:
+        return jsonify({"ok": True, **bible_mod.list_books(version)})
+    except Exception as exc:
+        return _bible_json_error(exc, 404)
+
+
+@APP.get("/api/bible/chapters")
+def api_bible_chapters():
+    version = request.args.get("version") or "NKRV"
+    book = request.args.get("book") or ""
+    try:
+        return jsonify({"ok": True, **bible_mod.list_chapters(version, book)})
+    except Exception as exc:
+        return _bible_json_error(exc, 404)
+
+
+@APP.get("/api/bible/verses")
+def api_bible_verses():
+    version = request.args.get("version") or "NKRV"
+    book = request.args.get("book") or ""
+    try:
+        chapter = int(request.args.get("chapter") or 1)
+        return jsonify({"ok": True, **bible_mod.list_verses(version, book, chapter)})
+    except Exception as exc:
+        return _bible_json_error(exc, 404)
+
+
+@APP.get("/api/bible/search")
+def api_bible_search():
+    q = request.args.get("q") or ""
+    version = request.args.get("version") or "all"
+    try:
+        limit = max(1, min(200, int(request.args.get("limit") or 60)))
+    except Exception:
+        limit = 60
+    try:
+        results = bible_mod.search(q, version, limit)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True, "query": q, "version": version, "results": results,
+                    "count": len(results)})
+
+
+@APP.get("/api/bible/parse")
+def api_bible_parse():
+    q = request.args.get("q") or ""
+    p = bible_mod.parse_reference(q)
+    if not p:
+        return jsonify({"ok": False, "error": f"구절 형식을 읽을 수 없습니다: {q}"}), 400
+    b = bible_mod.BOOK_BY_ID.get(p["book"], {})
+    out = dict(p)
+    out["book_name"] = b.get("name", "")
+    out["book_abbr"] = b.get("abbr", "")
+    out["ref_full"] = bible_mod._fmt_one_ref(b.get("name", ""), p["chapter"], p.get("verse") or 1,
+                                             p.get("verse_end"), p.get("chapter_end"))
+    out["ref_short"] = bible_mod._fmt_one_ref(b.get("abbr", ""), p["chapter"], p.get("verse") or 1,
+                                              p.get("verse_end"), p.get("chapter_end"))
+    return jsonify({"ok": True, "parsed": out})
+
+
+@APP.post("/api/bible/import")
+def api_bible_import():
+    f = request.files.get("file") or (request.files.getlist("files") or [None])[0]
+    if not f or not f.filename:
+        return jsonify({"ok": False, "error": "파일이 없습니다."}), 400
+    raw = f.read()
+    if not raw:
+        return jsonify({"ok": False, "error": "빈 파일입니다."}), 400
+    try:
+        data = bible_mod.parse_bible_file(f.filename, raw)
+        prev = bible_mod.preview_of(data, f.filename)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    preview_only = str(request.args.get("preview_only") or request.form.get("preview_only") or "").lower()
+    preview_only = preview_only in ("1", "true", "yes", "on")
+    if preview_only:
+        token = uuid.uuid4().hex[:12]
+        with bible_mod._META_LOCK:
+            if len(bible_mod._PENDING) > 10:
+                bible_mod._PENDING.clear()
+            bible_mod._PENDING[token] = {"data": data, "filename": f.filename, "preview": prev}
+        return jsonify({"ok": True, "saved": False, "token": token, "preview": prev})
+    name = (request.form.get("name") or request.args.get("name") or "").strip()
+    if not name:
+        name = Path(f.filename).stem
+    try:
+        meta = bible_mod.save_imported(data, name)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True, "saved": True, "version": meta, "preview": prev})
+
+
+@APP.post("/api/bible/import/confirm")
+def api_bible_import_confirm():
+    body = request.get_json(silent=True) or {}
+    token = body.get("token") or ""
+    with bible_mod._META_LOCK:
+        item = bible_mod._PENDING.pop(token, None)
+    if not item:
+        return jsonify({"ok": False, "error": "가져오기 미리보기가 만료되었습니다. 파일을 다시 올려 주세요."}), 400
+    name = (body.get("name") or "").strip() or Path(item.get("filename") or "").stem or "내 성경 역본"
+    try:
+        meta = bible_mod.save_imported(item["data"], name)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True, "saved": True, "version": meta, "preview": item.get("preview")})
+
+
+@APP.post("/api/bible/rename")
+def api_bible_rename():
+    body = request.get_json(silent=True) or {}
+    try:
+        meta = bible_mod.rename_version(body.get("id") or "", body.get("name") or "")
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True, "version": meta})
+
+
+@APP.post("/api/bible/delete")
+def api_bible_delete():
+    body = request.get_json(silent=True) or {}
+    try:
+        bible_mod.delete_version(body.get("id") or "")
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True})
+
+
+@APP.delete("/api/bible/<vid>")
+def api_bible_delete_vid(vid):
+    try:
+        bible_mod.delete_version(vid)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    return jsonify({"ok": True})
+
+
+@APP.get("/api/bible/pptx")
+def api_bible_pptx():
+    """현재 성경 설정(또는 쿼리로 지정한 구절)을 16:9 PPTX로 내보낸다."""
+    import copy
+    lib = store.load_library()
+    bc = copy.deepcopy(_bible_cfg(lib))
+    a = request.args
+    for key in ("version", "compare_version", "compare_mode", "per_slide", "ref_style"):
+        if a.get(key):
+            bc["settings"][key] = a.get(key)
+    if a.get("show_version") is not None and a.get("show_version") != "":
+        bc["settings"]["show_version"] = str(a.get("show_version")).lower() in ("1", "true", "yes")
+    try:
+        payload = bible_mod.build_payload(
+            bc, ref=a.get("ref") or a.get("reference"),
+            book=a.get("book"), chapter=a.get("chapter"), verse=a.get("verse"),
+            verse_end=a.get("verse_end"), chapter_end=a.get("chapter_end"),
+            index=int(a.get("index") or 0), save_settings=False)
+        img_path = None
+        bg_image = (payload.get("style") or {}).get("bg_image") or ""
+        m = re.match(r"^/media/images/(.+)$", unquote(bg_image))
+        if m:
+            img_path = store.find_media("images", m.group(1))
+        bio = bible_mod.export_pptx(payload, image_path=img_path)
+    except Exception as exc:
+        return _bible_json_error(exc, 400)
+    base = re.sub(r"[\\/:*?\"<>|]+", "_",
+                  f"성경_{payload.get('book_name', '')}_{payload.get('chapter', 1)}_{payload.get('verse', 1)}")
+    return send_file(bio, as_attachment=True, download_name=base + ".pptx",
+                     mimetype="application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
 
 def _kind_folder(kind: str) -> str:
@@ -1123,6 +1551,7 @@ def api_upload():
     section = {"audio": "audio", "video": "video", "images": "images"}.get(folder, folder)
     added = []
     converted_count = 0
+    pending_convert = []
     warnings = []
     files = request.files.getlist("file") or request.files.getlist("files")
     for f in files:
@@ -1130,37 +1559,46 @@ def api_upload():
             continue
         item = store.save_upload(folder, f.filename, f.stream)
         if folder == "video":
-            # HEVC(H.265) 등 브라우저가 화면을 못 그리는 코덱이면 H.264로 자동 변환
+            # 업로드는 저장하고 바로 응답한다. HEVC(H.265) 등 브라우저가 화면을 못 그리는
+            # 코덱이면 H.264 변환을 **백그라운드 스레드**에서 시작하고 진행률을 표시한다.
             src = store.media_dir("video") / item["file"]
             info = video_tools.probe(src)
             item["codec"] = info.get("video") or ""
             if info.get("needs_convert"):
                 conv = video_tools.cached_converted(src)
                 if conv is None and video_tools.find_ffmpeg():
-                    ok, err = video_tools.convert_to_h264(src, None, duration=info.get("duration") or 0)
-                    if ok:
-                        conv = video_tools.converted_path(src)
-                    else:
-                        item["warning"] = f"{info.get('label') or '지원하지 않는'} 영상을 H.264로 바꾸지 못했습니다: {err}"
-                if conv is not None and conv.exists():
+                    item.update({
+                        "orig_file": item["file"], "needs_convert": True, "converted": False,
+                        "converting": True, "convert_pct": 0,
+                    })
+                    pending_convert.append((item, src, info))
+                elif conv is not None and conv.exists():
                     item["orig_file"] = item["file"]
                     item["file"] = conv.name
                     item["codec"] = "avc1"
                     item["converted"] = True
                     item["needs_convert"] = False
+                    item["converting"] = False
+                    item["convert_pct"] = 100
                     converted_count += 1
                 else:
                     item["needs_convert"] = True
+                    item["converting"] = False
                     item.setdefault("warning", f"{info.get('label') or '지원하지 않는'} 영상이라 이 PC에서 화면이 나오지 않습니다. FFmpeg(변환 도구)가 없어 자동 변환하지 못했습니다.")
                 if item.get("warning"):
                     warnings.append(item["warning"])
+            else:
+                item["converting"] = False
         item["url"] = store.media_url(folder, item["file"])
         added.append(item)
     if added:
         lib.setdefault(section, []).extend(added)
         store.save_library(lib)
+    # 라이브러리에 등록된 뒤에 변환 스레드를 띄운다(진행률이 항목과 상태에 기록되도록)
+    for item, src, info in pending_convert:
+        _start_video_convert(src, item.get("name", ""), item["url"], item_id=item.get("id", ""))
     return jsonify({"ok": bool(added), "items": added, "converted": converted_count,
-                    "warnings": warnings})
+                    "converting": len(pending_convert), "warnings": warnings})
 
 
 _MEDIA_MIME = {
@@ -1170,6 +1608,7 @@ _MEDIA_MIME = {
     ".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac",
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
     ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2",
 }
 
 
