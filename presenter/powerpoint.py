@@ -320,6 +320,32 @@ def _export_png(src_path: str, out_dir: str, width: int, height: int) -> dict:
             pass
 
 
+def _png_export_ratio(src: Path) -> float:
+    """PNG로 내보낼 때 쓸 슬라이드 세로/가로 비율.
+
+    .pptx는 python-pptx로 읽고, 구형 .ppt(바이너리)는 읽지 못하므로
+    덱 폴더의 original_deck.json(변환 전 원본) 또는 deck.json의 width/height를 쓴다.
+    """
+    src = Path(src)
+    try:
+        from pptx import Presentation
+        prs = Presentation(str(src))
+        return float(prs.slide_height or 6858000) / float(prs.slide_width or 12192000)
+    except Exception:
+        pass
+    try:
+        import json as _json
+        for cand in (src.parent.parent / "original_deck.json", src.parent.parent / "deck.json"):
+            if cand.exists():
+                d = _json.loads(cand.read_text(encoding="utf-8"))
+                w, h = float(d.get("width") or 0), float(d.get("height") or 0)
+                if w > 0 and h > 0:
+                    return h / w
+    except Exception:
+        pass
+    return 9.0 / 16.0
+
+
 def export_png(src, out_dir, width: int = 1920) -> dict:
     """Windows PowerPoint COM으로 슬라이드를 PNG 그림으로 내보낸다.
 
@@ -343,12 +369,7 @@ def export_png(src, out_dir, width: int = 1920) -> dict:
     except Exception as exc:
         return {"ok": False, "error": f"그림 저장 폴더를 만들지 못했습니다: {exc}"}
     # 슬라이드 비율에 맞춘 높이 (1920 × 비율)
-    try:
-        from pptx import Presentation
-        prs = Presentation(str(src))
-        ratio = float(prs.slide_height or 6858000) / float(prs.slide_width or 12192000)
-    except Exception:
-        ratio = 9.0 / 16.0
+    ratio = _png_export_ratio(src)
     height = max(240, int(round(width * ratio / 2.0)) * 2)
     res = _call(_export_png, str(src), str(out_dir), int(width), int(height), timeout=240)
     if not res or not res.get("ok"):

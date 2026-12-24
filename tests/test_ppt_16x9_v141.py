@@ -373,6 +373,33 @@ def test_png_mode_deck_conversion(isolated, server):
 
 
 # ------------------------------------------------------------------ 4. PPTX 내보내기
+def test_png_export_ratio_for_legacy_ppt(tmp_path):
+    """구형 .ppt(바이너리)는 python-pptx로 못 읽으므로 덱 폴더의 비율 정보를 쓴다(1920×1440 = 4:3)."""
+    import json
+    folder = tmp_path / "deck_ratio"
+    (folder / "source").mkdir(parents=True)
+    ppt = folder / "source" / "old.ppt"
+    ppt.write_bytes(b"\xD0\xCF\x11\xE0 fake")
+    # 1) original_deck.json(4:3) → 4:3
+    (folder / "original_deck.json").write_text(
+        json.dumps({"width": 9144000, "height": 6858000, "slides": [{}]}), encoding="utf-8")
+    (folder / "deck.json").write_text(
+        json.dumps({"width": 12192000, "height": 6858000, "slides": [{}]}), encoding="utf-8")
+    assert abs(powerpoint._png_export_ratio(ppt) - 6858000 / 9144000) < 1e-6
+    # 2) original_deck.json 없이 deck.json(4:3) → 4:3
+    (folder / "original_deck.json").unlink()
+    (folder / "deck.json").write_text(
+        json.dumps({"width": 9144000, "height": 6858000, "slides": [{}]}), encoding="utf-8")
+    assert abs(powerpoint._png_export_ratio(ppt) - 6858000 / 9144000) < 1e-6
+    # 3) .pptx는 python-pptx로 읽어 비율 판단
+    assert abs(powerpoint._png_export_ratio(PPT43) - 6858000 / 9144000) < 1e-3
+    assert abs(powerpoint._png_export_ratio(PPT169) - 6858000 / 12192000) < 1e-3
+    # 4) 아무 정보도 없으면 16:9 기본값
+    lone = tmp_path / "lone" / "source" / "x.ppt"
+    lone.parent.mkdir(parents=True); lone.write_bytes(b"x")
+    assert abs(powerpoint._png_export_ratio(lone) - 9.0 / 16.0) < 1e-6
+
+
 def test_exported_pptx_is_16x9(isolated, server):
     base = server
     code, r = _upload(base, PPT43)
